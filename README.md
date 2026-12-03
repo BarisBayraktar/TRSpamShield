@@ -1,5 +1,7 @@
 # TRSpamShield
 
+**Türkçe** | [English](README.en.md)
+
 Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve internet sağlayıcıları (**Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet**), **0850 / 444 / 0800 / 0900** hatları, isteğe bağlı **VoIP/bayi çağrı merkezi blokları**, gizli numaralar ve yurt dışı aramalarını tamamen çevrimdışı engelleyen gizlilik odaklı bir Android uygulaması.
 
 ## Özellikler
