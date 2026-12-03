@@ -30,6 +30,7 @@ object BackupKeyVault {
     private const val VAULT_PREFS_NAME = "tr_spam_shield_vault"
     private const val KEY_WRAPPED_PASSPHRASE = "wrapped_passphrase"
     private const val KEY_WRAPPED_IV = "wrapped_iv"
+    private const val KEY_USE_BIOMETRIC_BACKUP = "use_biometric_backup"
     private const val AUTH_VALIDITY_SECONDS = 15
     private const val GCM_TAG_BITS = 128
 
@@ -91,6 +92,16 @@ object BackupKeyVault {
         val prefs = context.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
         return !prefs.getString(KEY_WRAPPED_PASSPHRASE, null).isNullOrBlank() &&
             !prefs.getString(KEY_WRAPPED_IV, null).isNullOrBlank()
+    }
+
+    fun isBiometricBackupEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_USE_BIOMETRIC_BACKUP, false)
+    }
+
+    fun setBiometricBackupEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_USE_BIOMETRIC_BACKUP, enabled).apply()
     }
 
     fun loadPassphrase(context: Context): Result<String> {

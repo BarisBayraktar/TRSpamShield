@@ -127,6 +127,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
     }
     var hasContactsPerm by remember { mutableStateOf(hasContactsPermission(context)) }
     var canUseDeviceAuth by remember { mutableStateOf(BackupKeyVault.canAuthenticate(context)) }
+    var useBiometricBackup by remember { mutableStateOf(BackupKeyVault.isBiometricBackupEnabled(context)) }
     var hasVaultKey by remember { mutableStateOf(BackupKeyVault.hasStoredPassphrase(context)) }
     var settings by remember { mutableStateOf(TrSpamEngine.loadSettings(context)) }
     var logs by remember { mutableStateOf(TrSpamEngine.getBlockedLogs(context)) }
@@ -203,8 +204,8 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     isBackupBusy = false
                     backupIsError = result.isFailure
                     backupStatus = if (result.isSuccess) {
-                        if (hasVaultKey) {
-                            "Şifreli yedek (.trsb) kaydedildi. Yeni cihaza geçmek için 'Kurtarma Kodu' ile 30 haneli kodu saklayabilirsiniz."
+                        if (canUseDeviceAuth && useBiometricBackup && hasVaultKey) {
+                            "Şifreli yedek (.trsb) kaydedildi. Yeni cihaza geçmek için '30 Haneli Kurtarma Kodunu Göster' ile kodu saklayabilirsiniz."
                         } else {
                             "Şifreli yedek (.trsb) kaydedildi. 30 haneli parolanızı güvenli bir yerde saklayın."
                         }
@@ -234,7 +235,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     readResult.onSuccess { bytes ->
                         if (SettingsBackup.isEncryptedBackup(bytes)) {
                             clearPendingImport()
-                            if (canUseDeviceAuth && BackupKeyVault.hasStoredPassphrase(context)) {
+                            if (canUseDeviceAuth && useBiometricBackup && BackupKeyVault.hasStoredPassphrase(context)) {
                                 backupStatus = "Biyometrik / PIN doğrulaması bekleniyor..."
                                 BackupKeyVault.authenticate(
                                     activity = activity,
@@ -382,7 +383,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Cihazda ekran kilidi/biyometrik ayarlı olmadığı için 30 haneli parola modu kullanılıyor. Bu parolayı kaydedin; kaybolursa yedek açılamaz.",
+                        text = "Yedeğiniz PBKDF2-HMAC-SHA256 (250.000 iterasyon) + AES-256-GCM (AAD) ile şifrelenir. Bu 30 haneli parolayı güvenli bir yere kaydedin; kaybolursa yedek açılamaz.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Card(modifier = Modifier.fillMaxWidth()) {
@@ -819,11 +820,21 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val effectiveBiometric = canUseDeviceAuth && useBiometricBackup
+                        if (canUseDeviceAuth) {
+                            ToggleRow(
+                                label = "Biyometrik / Cihaz PIN'i Kullan (Kapalıysa 30 haneli AES parolası)",
+                                checked = useBiometricBackup
+                            ) { enabled ->
+                                useBiometricBackup = enabled
+                                BackupKeyVault.setBiometricBackupEnabled(context, enabled)
+                            }
+                        }
                         Text(
-                            text = if (canUseDeviceAuth) {
-                                "Bulut yedekleme kapalıdır. Parmak izi veya cihaz PIN'i ile tek dokunuşta AES-256-GCM (.trsb) yedek alıp geri yükleyebilirsiniz; anahtar Android Keystore'da saklanır (arama kayıtları cihazda kalır)."
+                            text = if (effectiveBiometric) {
+                                "Mod: Biyometrik / Cihaz PIN'i + AES-256-GCM (.trsb). Anahtar Android Keystore'da saklanır; bulut yedekleme kapalıdır ve arama kayıtları cihazda kalır."
                             } else {
-                                "Bulut yedekleme kapalıdır. Cihazda ekran kilidi/biyometrik ayarlı olmadığı için 30 haneli parola ile AES-256-GCM (.trsb) şifreli yedekleme kullanılır."
+                                "Mod: 30 Haneli Parola + AES-256-GCM (.trsb). Her yedekte 30 haneli parola gösterilir; bulut yedekleme kapalıdır ve arama kayıtları cihazda kalır."
                             },
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -831,7 +842,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             OutlinedButton(
                                 enabled = !isBackupBusy,
                                 onClick = {
-                                    if (canUseDeviceAuth) {
+                                    if (effectiveBiometric) {
                                         BackupKeyVault.authenticate(
                                             activity = activity,
                                             title = "Yedeği Şifrele",
@@ -870,7 +881,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                 Text("Geri Yükle")
                             }
                         }
-                        if (canUseDeviceAuth && hasVaultKey) {
+                        if (effectiveBiometric && hasVaultKey) {
                             TextButton(
                                 enabled = !isBackupBusy,
                                 onClick = {
