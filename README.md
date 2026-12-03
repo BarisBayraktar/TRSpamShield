@@ -1,20 +1,20 @@
 # TRSpamShield
 
-Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve internet sağlayıcıları (**Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet**), **0850 / 444 / 0800 / 0900** hatları, isteğe bağlı **VoIP/bayi çağrı merkezi blokları**, gizli numaralar ve yurt dışı aramaları tamamen çevrimdışı engelleyen gizlilik odaklı Android uygulaması.
+Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve internet sağlayıcıları (**Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet**), **0850 / 444 / 0800 / 0900** hatları, isteğe bağlı **VoIP/bayi çağrı merkezi blokları**, gizli numaralar ve yurt dışı aramalarını tamamen çevrimdışı engelleyen gizlilik odaklı bir Android uygulaması.
 
 ## Özellikler
 - **Operatör & TV/ISP Filtreleri:** Bilinen pazarlama ve dış arama hatlarını engeller.
 - **Önek Kuralları:** `0850`, `444`, `0800 / 0900` hatları ve gizli numaralar için ayrı anahtarlar.
 - **İsteğe Bağlı VoIP / Bayi Blokları:** `0212 9xx/70x`, `0216 2xx/9xx`, `0312 5xx/9xx` blokları geniş kapsamlı olduğu için (hastane, belediye, işletme hatları da bu aralıklarda bulunabilir) varsayılan olarak kapalı gelir; istenirse açılabilir.
-- **Beyaz Liste & Rehber Koruması:** Bankanız, kargonuz veya rehberinizdeki kişiler öncelikli olarak izin alır. Engellenen aramalar listesinden tek tıkla beyaz listeye ekleme yapılabilir.
-- **Sadece Rehber Modu (Nükleer Mod):** Rehber izni verildiğinde rehber ve beyaz liste dışındaki tüm aramaları engeller. Rehber izni yoksa güvenlik amacıyla geçici olarak devre dışı kalır.
-- **Özel Regex Kuralları & Numara Test Aracı:** Kendi kurallarınızı doğrulamalı olarak ekleyebilir ve herhangi bir numarayı canlı test edebilirsiniz.
+- **Beyaz Liste & Rehber Koruması:** Bankanız, kargonuz veya rehberinizdeki kişiler için öncelikli izin verir. Engellenen aramalar listesinden tek tıkla beyaz listeye eklenebilir.
+- **Sadece Rehber Modu (Nükleer Mod):** Rehber izni verildiğinde, rehber ve beyaz listede olmayan tüm aramaları engeller. Rehber izni yoksa, güvenlik amacıyla geçici olarak devre dışı kalır.
+- **Özel Regex Kuralları & Numara Test Aracı:** Kendi kurallarınızı doğrulamalı olarak ekleyebilir ve herhangi bir numarayı canlı olarak test edebilirsiniz.
 - **İsteğe Bağlı Biyometrik / PIN veya 30 Haneli AES Parolalı Yedekleme:** Bulut yedekleme (`cloud-backup`) tamamen kapalıdır. Kullanıcı ister doğrudan **30 haneli rastgele parola** (Signal benzeri **PBKDF2-HMAC-SHA256 250.000 iterasyon + AES-256-GCM + AAD**) ile `.trsb` yedeği alabilir, ister **Biyometrik / Cihaz PIN'i** seçeneğini açarak anahtarı cihazdaki **Android Keystore** içinde saklayıp tek dokunuşta yedekleyip geri yükleyebilir (yeni cihaz için kurtarma kodu istenirse biyometrik/PIN ile görüntülenir; arama geçmişi daima cihazda kalır).
-- **Android 15 (Edge-to-Edge) & Karanlık Tema Desteği:** Sistem temasına ve dinamik Material You renklerine uyum sağlar.
+- Sistem temasına ve dinamik Material You renklerine uyum sağlar.
 
 ## Gizlilik Garantisi
-- **Sıfır İnternet İzni & Bulut Yedeği Yok:** `AndroidManifest.xml` dosyasında `INTERNET` izni yoktur; `allowBackup="false"` ve `<cloud-backup>` kaldırıldığı için hiçbir veri buluta gönderilmez.
-- **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda (`tr_spam_shield_logs`) tutulur; cihaz aktarımında dahi dışarı çıkarılmaz.
+- **Sıfır İnternet İzni:** `AndroidManifest.xml` dosyasında `INTERNET` izni tanımlı değil.
+- **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda (`tr_spam_shield_logs`) tutulur; cihaz aktarımında dahi dışarıya aktarılmaz.
 - **Minimum İzinler:** Yalnızca `READ_CONTACTS` (rehber koruması için isteğe bağlı) ve Android `ROLE_CALL_SCREENING` (varsayılan çağrı tarama uygulaması rolü) kullanılır.
 
 ## Gereksinimler
@@ -30,4 +30,4 @@ gradle assembleRelease # R8 kod ve kaynak küçültmeli sürüm
 ```
 
 ## Lisans
-Bu proje [GNU AGPLv3](LICENSE) ile lisanslanmıştır.
+Bu proje [GNU AGPLv3](LICENSE) lisansı altında lisanslanmıştır.
