@@ -34,6 +34,7 @@ data class BlockedLogEntry(
 
 object TrSpamEngine {
     private const val PREFS_NAME = "tr_spam_shield_prefs"
+    private const val LOGS_PREFS_NAME = "tr_spam_shield_logs"
     private const val KEY_BLOCK_LOG = "block_log"
     private val HIDDEN_NUMBER_TOKENS = setOf("private", "unknown", "anonymous", "restricted")
 
@@ -303,8 +304,22 @@ object TrSpamEngine {
             .apply()
     }
 
+    private fun migrateLegacyLogsIfNeeded(context: Context) {
+        val settingsPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!settingsPrefs.contains(KEY_BLOCK_LOG)) return
+        val legacy = settingsPrefs.getString(KEY_BLOCK_LOG, "").orEmpty()
+        if (legacy.isNotBlank()) {
+            val logPrefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
+            if (logPrefs.getString(KEY_BLOCK_LOG, "").isNullOrBlank()) {
+                logPrefs.edit().putString(KEY_BLOCK_LOG, legacy).apply()
+            }
+        }
+        settingsPrefs.edit().remove(KEY_BLOCK_LOG).apply()
+    }
+
     fun logBlockedCall(context: Context, number: String, reason: String) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        migrateLegacyLogsIfNeeded(context)
+        val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
         val timestamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
         val entry = "$timestamp | $number | $reason"
         val current = prefs.getString(KEY_BLOCK_LOG, "") ?: ""
@@ -315,14 +330,19 @@ object TrSpamEngine {
     }
 
     fun getBlockedLogs(context: Context): List<String> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        migrateLegacyLogsIfNeeded(context)
+        val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
         return (prefs.getString(KEY_BLOCK_LOG, "") ?: "")
             .lines()
             .filter { it.isNotBlank() }
     }
 
     fun clearBlockedLogs(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val settingsPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (settingsPrefs.contains(KEY_BLOCK_LOG)) {
+            settingsPrefs.edit().remove(KEY_BLOCK_LOG).apply()
+        }
+        val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().remove(KEY_BLOCK_LOG).apply()
     }
 }

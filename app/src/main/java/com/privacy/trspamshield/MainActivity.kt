@@ -109,10 +109,62 @@ fun SpamShieldScreen() {
     var testNumber by remember { mutableStateOf("") }
     var contactsOnlyWarning by remember { mutableStateOf(false) }
     var pendingContactsOnlyEnable by remember { mutableStateOf(false) }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+    var backupIsError by remember { mutableStateOf(false) }
 
     fun updateSettings(updated: FilterSettings) {
         settings = updated
         TrSpamEngine.saveSettings(context, updated)
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                val json = SettingsBackup.exportToJson(settings)
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Dosya yazılamadı")
+            }
+            backupIsError = result.isFailure
+            backupStatus = if (result.isSuccess) {
+                "Yedek başarıyla kaydedildi."
+            } else {
+                "Yedekleme başarısız: ${result.exceptionOrNull()?.localizedMessage ?: "Bilinmeyen hata"}"
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader(Charsets.UTF_8).readText()
+                } ?: error("Dosya okunamadı")
+                SettingsBackup.importFromJson(raw).getOrThrow()
+            }
+            result.onSuccess { restored ->
+                val needsPermForContactsOnly = restored.contactsOnlyMode && !hasContactsPerm
+                val safeRestored = if (needsPermForContactsOnly) {
+                    restored.copy(contactsOnlyMode = false)
+                } else {
+                    restored
+                }
+                updateSettings(safeRestored)
+                backupIsError = false
+                backupStatus = if (needsPermForContactsOnly) {
+                    "Ayarlar geri yüklendi. Rehber izni olmadığı için Sadece Rehber Modu kapalı bırakıldı."
+                } else {
+                    "Ayarlar başarıyla geri yüklendi."
+                }
+            }.onFailure { err ->
+                backupIsError = true
+                backupStatus = "Geri yükleme başarısız: ${err.localizedMessage ?: "Geçersiz yedek dosyası"}"
+            }
+        }
     }
 
     val roleLauncher = rememberLauncherForActivityResult(
@@ -432,6 +484,44 @@ fun SpamShieldScreen() {
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(top = 4.dp)
                     )
+                }
+            }
+
+            item {
+                Text("Yedekleme ve Geri Yükleme", fontWeight = FontWeight.Bold)
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Android Otomatik Yedekleme etkin: ayarlar, özel kurallar ve beyaz liste cihaz değişiminde otomatik aktarılır (arama kayıtları cihazda kalır).",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                exportBackupLauncher.launch("trspamshield-backup.json")
+                            }) {
+                                Text("Yedekle (JSON)")
+                            }
+                            OutlinedButton(onClick = {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            }) {
+                                Text("Geri Yükle")
+                            }
+                        }
+                        backupStatus?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = if (backupIsError) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
             }
 

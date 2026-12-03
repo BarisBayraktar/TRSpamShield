@@ -9,11 +9,12 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 - **Beyaz Liste & Rehber Koruması:** Bankanız, kargonuz veya rehberinizdeki kişiler öncelikli olarak izin alır. Engellenen aramalar listesinden tek tıkla beyaz listeye ekleme yapılabilir.
 - **Sadece Rehber Modu (Nükleer Mod):** Rehber izni verildiğinde rehber ve beyaz liste dışındaki tüm aramaları engeller. Rehber izni yoksa güvenlik amacıyla geçici olarak devre dışı kalır.
 - **Özel Regex Kuralları & Numara Test Aracı:** Kendi kurallarınızı doğrulamalı olarak ekleyebilir ve herhangi bir numarayı canlı test edebilirsiniz.
+- **Yedekleme & Geri Yükleme:** Android Otomatik Yedekleme (`allowBackup`) ve yerel JSON dışa/içe aktarma desteği ile filtre ayarları, özel regex kuralları ve beyaz liste kolayca korunup aktarılabilir; engellenen arama geçmişi bulut yedeği dışında bırakılır.
 - **Android 15 (Edge-to-Edge) & Karanlık Tema Desteği:** Sistem temasına ve dinamik Material You renklerine uyum sağlar.
 
 ## Gizlilik Garantisi
 - **Sıfır İnternet İzni:** `AndroidManifest.xml` dosyasında `INTERNET` izni yoktur.
-- **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda tutulur; yedekleme (`allowBackup`) kapalıdır.
+- **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda tutulur; engellenen arama kayıtları Android Otomatik Yedekleme dışında (`tr_spam_shield_logs`) saklanır.
 - **Minimum İzinler:** Yalnızca `READ_CONTACTS` (rehber koruması için isteğe bağlı) ve Android `ROLE_CALL_SCREENING` (varsayılan çağrı tarama uygulaması rolü) kullanılır.
 
 ## Gereksinimler
@@ -25,6 +26,7 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 gradle testDebugUnitTest
 gradle lintDebug
 gradle assembleDebug
+gradle assembleRelease # R8 kod ve kaynak küçültmeli sürüm
 ```
 
 ## Lisans

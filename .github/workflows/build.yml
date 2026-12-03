@@ -54,8 +54,17 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
+      - name: Verify R8 Release Build
+        run: gradle assembleRelease
+
       - name: Upload Debug APK
         uses: forgejo/upload-artifact@v4
         with:
           name: TRSpamShield-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Release Unsigned APK (R8)
+        uses: forgejo/upload-artifact@v4
+        with:
+          name: TRSpamShield-release-unsigned-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
