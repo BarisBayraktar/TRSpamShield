@@ -11,7 +11,7 @@ data class FilterSettings(
     val block0850: Boolean = true,              // Tüm 0850 hatları
     val block444: Boolean = true,               // Tüm 444 hatları
     val block0800And0900: Boolean = true,       // Tüm 0800 / 0900 hatları
-    val blockVoipCallCenters: Boolean = true,   // 0212 9xx/70x, 0216 2xx/9xx, 0312 5xx/9xx çağrı merkezi blokları
+    val blockVoipCallCenters: Boolean = false,  // Geniş sabit/VoIP blokları (yanlış engelleme riskine karşı varsayılan kapalı)
     val blockHidden: Boolean = true,            // Gizli numaralar
     val blockForeign: Boolean = false,          // +90 dışı yabancı ülke aramaları
     val contactsOnlyMode: Boolean = false,      // Sadece rehber + beyaz liste (Nükleer Mod)
@@ -25,8 +25,17 @@ data class Decision(
     val reason: String
 )
 
+data class BlockedLogEntry(
+    val timestamp: String,
+    val number: String,
+    val reason: String,
+    val rawLine: String
+)
+
 object TrSpamEngine {
     private const val PREFS_NAME = "tr_spam_shield_prefs"
+    private const val KEY_BLOCK_LOG = "block_log"
+    private val HIDDEN_NUMBER_TOKENS = setOf("private", "unknown", "anonymous", "restricted")
 
     // 1. Türk Telekom, Turkcell, Vodafone (Mobil & Sabit & Kampanya Hatları)
     private val OPERATOR_PATTERNS = listOf(
@@ -103,28 +112,58 @@ object TrSpamEngine {
         Regex("^3129\\d{6}$")        // 0312 9xx xx xx
     )
 
+    fun isValidRegex(pattern: String): Boolean {
+        if (pattern.isBlank()) return false
+        return runCatching { Regex(pattern) }.isSuccess
+    }
+
     fun isForeignNumber(raw: String): Boolean {
-        val cleaned = raw.replace(Regex("[\\s\\-()]"), "")
-        if (cleaned.startsWith("+") && !cleaned.startsWith("+90")) return true
-        if (cleaned.startsWith("00") && !cleaned.startsWith("0090")) return true
+        val cleaned = raw.replace(Regex("[\\s\\-().]"), "")
+        if (cleaned.startsWith("+")) return !cleaned.startsWith("+90")
+        if (cleaned.startsWith("00")) return !cleaned.startsWith("0090")
         return false
     }
 
     fun normalizeTrNumber(raw: String): String {
-        var digits = raw.replace(Regex("[^0-9]"), "")
-        if (digits.startsWith("0090") && digits.length >= 11) {
+        val compact = raw.replace(Regex("[\\s\\-().]"), "")
+        val hasPlus90 = compact.startsWith("+90")
+        var digits = compact.replace(Regex("[^0-9]"), "")
+
+        if (hasPlus90 && digits.startsWith("90")) {
+            digits = digits.removePrefix("90")
+        } else if (digits.startsWith("0090") && digits.length >= 7) {
             digits = digits.removePrefix("0090")
-        } else if (digits.startsWith("90") && digits.length >= 9) {
+        } else if (
+            digits.startsWith("90") &&
+            (
+                digits.length == 12 ||
+                    (digits.length == 13 && digits.startsWith("900")) ||
+                    (digits.length == 9 && digits.startsWith("90444"))
+                )
+        ) {
             digits = digits.removePrefix("90")
         }
+
         if (digits.startsWith("0") && (digits.length == 11 || digits.length == 8)) {
             digits = digits.removePrefix("0")
         }
         return digits
     }
 
-    fun evaluate(rawNumber: String?, isContact: Boolean, settings: FilterSettings): Decision {
-        if (rawNumber.isNullOrBlank()) {
+    fun evaluate(
+        rawNumber: String?,
+        isContact: Boolean,
+        settings: FilterSettings,
+        isHiddenPresentation: Boolean = false
+    ): Decision {
+        val trimmedRaw = rawNumber?.trim().orEmpty()
+        val normalized = normalizeTrNumber(trimmedRaw)
+        val isHidden = isHiddenPresentation ||
+            trimmedRaw.isEmpty() ||
+            trimmedRaw.lowercase(Locale.ROOT) in HIDDEN_NUMBER_TOKENS ||
+            normalized.isEmpty()
+
+        if (isHidden) {
             return if (settings.blockHidden || settings.contactsOnlyMode) {
                 Decision(true, "Gizli Numara")
             } else {
@@ -132,16 +171,17 @@ object TrSpamEngine {
             }
         }
 
-        val normalized = normalizeTrNumber(rawNumber)
-
         // 1. Beyaz liste her zaman en yüksek önceliğe sahiptir
-        val normalizedWhitelist = settings.whitelist.map { normalizeTrNumber(it) }
+        val normalizedWhitelist = settings.whitelist
+            .map { normalizeTrNumber(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
         if (normalized in normalizedWhitelist) {
             return Decision(false, "Beyaz Liste")
         }
 
-        // 2. Rehber koruması
-        if (settings.allowContacts && isContact) {
+        // 2. Rehber koruması (Sadece Rehber Modu etkinken de rehberdeki kişilere izin verilir)
+        if ((settings.allowContacts || settings.contactsOnlyMode) && isContact) {
             return Decision(false, "Rehberde Kayıtlı")
         }
 
@@ -151,8 +191,12 @@ object TrSpamEngine {
         }
 
         // 4. Yurt dışı (+90 dışı) aramalar
-        if (settings.blockForeign && isForeignNumber(rawNumber)) {
-            return Decision(true, "Yabancı Ülke Numarası")
+        if (isForeignNumber(trimmedRaw)) {
+            if (settings.blockForeign) {
+                return Decision(true, "Yabancı Ülke Numarası")
+            }
+            // Yabancı numaralara Türkiye önek/blok kuralları uygulanmaz; yalnızca özel kurallar kontrol edilir
+            return evaluateCustomRegex(trimmedRaw, normalized, settings.customRegexList)
         }
 
         // 5. Tüm GSM Operatörleri (Türk Telekom, Turkcell, Vodafone)
@@ -186,14 +230,41 @@ object TrSpamEngine {
         }
 
         // 11. Kullanıcının eklediği özel Regex kuralları
-        for (pattern in settings.customRegexList) {
+        return evaluateCustomRegex(trimmedRaw, normalized, settings.customRegexList)
+    }
+
+    private fun evaluateCustomRegex(
+        rawNumber: String,
+        normalized: String,
+        customRegexList: Set<String>
+    ): Decision {
+        val zeroPrefixed = if (normalized.length == 10 || normalized.length == 7) {
+            "0$normalized"
+        } else {
+            normalized
+        }
+        for (pattern in customRegexList) {
             val regex = runCatching { Regex(pattern) }.getOrNull() ?: continue
-            if (regex.containsMatchIn(normalized) || regex.containsMatchIn(rawNumber)) {
+            if (
+                regex.containsMatchIn(normalized) ||
+                regex.containsMatchIn(zeroPrefixed) ||
+                regex.containsMatchIn(rawNumber)
+            ) {
                 return Decision(true, "Özel Kural: $pattern")
             }
         }
-
         return Decision(false, "Temiz")
+    }
+
+    fun parseBlockedLog(line: String): BlockedLogEntry? {
+        val parts = line.split(" | ", limit = 3)
+        if (parts.size < 3) return null
+        return BlockedLogEntry(
+            timestamp = parts[0].trim(),
+            number = parts[1].trim(),
+            reason = parts[2].trim(),
+            rawLine = line
+        )
     }
 
     fun loadSettings(context: Context): FilterSettings {
@@ -204,7 +275,7 @@ object TrSpamEngine {
             block0850 = prefs.getBoolean("block_0850", true),
             block444 = prefs.getBoolean("block_444", true),
             block0800And0900 = prefs.getBoolean("block_0800", true),
-            blockVoipCallCenters = prefs.getBoolean("block_voip", true),
+            blockVoipCallCenters = prefs.getBoolean("block_voip", false),
             blockHidden = prefs.getBoolean("block_hidden", true),
             blockForeign = prefs.getBoolean("block_foreign", false),
             contactsOnlyMode = prefs.getBoolean("contacts_only", false),
@@ -227,8 +298,8 @@ object TrSpamEngine {
             .putBoolean("block_foreign", settings.blockForeign)
             .putBoolean("contacts_only", settings.contactsOnlyMode)
             .putBoolean("allow_contacts", settings.allowContacts)
-            .putStringSet("custom_regex", settings.customRegexList)
-            .putStringSet("whitelist", settings.whitelist)
+            .putStringSet("custom_regex", settings.customRegexList.toSet())
+            .putStringSet("whitelist", settings.whitelist.toSet())
             .apply()
     }
 
@@ -236,17 +307,22 @@ object TrSpamEngine {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val timestamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
         val entry = "$timestamp | $number | $reason"
-        val current = prefs.getString("block_log", "") ?: ""
+        val current = prefs.getString(KEY_BLOCK_LOG, "") ?: ""
         val updated = (listOf(entry) + current.lines().filter { it.isNotBlank() })
             .take(100)
             .joinToString("\n")
-        prefs.edit().putString("block_log", updated).apply()
+        prefs.edit().putString(KEY_BLOCK_LOG, updated).apply()
     }
 
     fun getBlockedLogs(context: Context): List<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return (prefs.getString("block_log", "") ?: "")
+        return (prefs.getString(KEY_BLOCK_LOG, "") ?: "")
             .lines()
             .filter { it.isNotBlank() }
+    }
+
+    fun clearBlockedLogs(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove(KEY_BLOCK_LOG).apply()
     }
 }

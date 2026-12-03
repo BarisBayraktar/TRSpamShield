@@ -6,9 +6,13 @@ import android.net.Uri
 import android.provider.ContactsContract
 import android.telecom.Call
 import android.telecom.CallScreeningService
+import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 
 class SpamCallScreeningService : CallScreeningService() {
+
+    private val screeningExecutor = Executors.newSingleThreadExecutor()
 
     override fun onScreenCall(callDetails: Call.Details) {
         if (callDetails.callDirection != Call.Details.DIRECTION_INCOMING) {
@@ -16,26 +20,70 @@ class SpamCallScreeningService : CallScreeningService() {
             return
         }
 
+        screeningExecutor.execute {
+            val response = try {
+                screenIncomingCall(callDetails)
+            } catch (_: Exception) {
+                CallResponse.Builder()
+                    .setDisallowCall(false)
+                    .setRejectCall(false)
+                    .build()
+            }
+            respondToCall(callDetails, response)
+        }
+    }
+
+    override fun onDestroy() {
+        screeningExecutor.shutdown()
+        super.onDestroy()
+    }
+
+    private fun screenIncomingCall(callDetails: Call.Details): CallResponse {
         val rawNumber = callDetails.handle?.schemeSpecificPart
+        val isHiddenPresentation =
+            callDetails.handlePresentation != TelecomManager.PRESENTATION_ALLOWED
         val settings = TrSpamEngine.loadSettings(applicationContext)
-        val isContact = if (settings.allowContacts && !rawNumber.isNullOrBlank()) {
+        val hasContactsPermission = hasContactsPermission()
+
+        // Rehber izni yoksa "Sadece Rehber Modu" tüm kayıtlı kişileri yanlışlıkla engellemesin diye devre dışı bırakılır.
+        val effectiveSettings = if (settings.contactsOnlyMode && !hasContactsPermission) {
+            settings.copy(contactsOnlyMode = false)
+        } else {
+            settings
+        }
+
+        val isContact = if (
+            hasContactsPermission &&
+            (effectiveSettings.allowContacts || effectiveSettings.contactsOnlyMode) &&
+            !isHiddenPresentation &&
+            !rawNumber.isNullOrBlank()
+        ) {
             isNumberInContacts(rawNumber)
         } else {
             false
         }
 
-        val decision = TrSpamEngine.evaluate(rawNumber, isContact, settings)
+        val decision = TrSpamEngine.evaluate(
+            rawNumber = rawNumber,
+            isContact = isContact,
+            settings = effectiveSettings,
+            isHiddenPresentation = isHiddenPresentation
+        )
 
-        val response = if (decision.shouldBlock) {
+        return if (decision.shouldBlock) {
+            val displayNumber = if (isHiddenPresentation || rawNumber.isNullOrBlank()) {
+                "Gizli Numara"
+            } else {
+                rawNumber
+            }
             TrSpamEngine.logBlockedCall(
                 applicationContext,
-                rawNumber ?: "Gizli Numara",
+                displayNumber,
                 decision.reason
             )
             CallResponse.Builder()
                 .setDisallowCall(true)
                 .setRejectCall(true)
-                .setSilenceCall(true)
                 .setSkipNotification(true)
                 .setSkipCallLog(false)
                 .build()
@@ -45,18 +93,16 @@ class SpamCallScreeningService : CallScreeningService() {
                 .setRejectCall(false)
                 .build()
         }
-
-        respondToCall(callDetails, response)
     }
 
-    private fun isNumberInContacts(phoneNumber: String): Boolean {
-        val hasPermission = ContextCompat.checkSelfPermission(
+    private fun hasContactsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
+    }
 
-        if (!hasPermission) return false
-
+    private fun isNumberInContacts(phoneNumber: String): Boolean {
         val uri = Uri.withAppendedPath(
             ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
             Uri.encode(phoneNumber)
