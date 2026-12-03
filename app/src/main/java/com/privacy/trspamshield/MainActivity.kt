@@ -176,7 +176,7 @@ fun SpamShieldScreen() {
         ) {
             item {
                 Text(
-                    text = "TRSpamShield v2 (Tam Koruma)",
+                    text = "TRSpamShield (Tam Koruma)",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
