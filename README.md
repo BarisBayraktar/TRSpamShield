@@ -11,7 +11,7 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 - **Beyaz Liste & Rehber Koruması:** Bankanız, kargonuz veya rehberinizdeki kişiler için öncelikli izin verir. Engellenen aramalar listesinden tek tıkla beyaz listeye eklenebilir.
 - **Sadece Rehber Modu (Nükleer Mod):** Rehber izni verildiğinde, rehber ve beyaz listede olmayan tüm aramaları engeller. Rehber izni yoksa, güvenlik amacıyla geçici olarak devre dışı kalır.
 - **Özel Regex Kuralları & Numara Test Aracı:** Kendi kurallarınızı doğrulamalı olarak ekleyebilir ve herhangi bir numarayı canlı olarak test edebilirsiniz.
-- **İsteğe Bağlı Biyometrik / PIN veya 30 Haneli AES Parolalı Yedekleme:** Bulut yedekleme (`cloud-backup`) tamamen kapalıdır. Kullanıcı ister doğrudan **30 haneli rastgele parola** (Signal benzeri **PBKDF2-HMAC-SHA256 250.000 iterasyon + AES-256-GCM + AAD**) ile `.trsb` yedeği alabilir, ister **Biyometrik / Cihaz PIN'i** seçeneğini açarak anahtarı cihazdaki **Android Keystore** içinde saklayıp tek dokunuşta yedekleyip geri yükleyebilir (yeni cihaz için kurtarma kodu istenirse biyometrik/PIN ile görüntülenir; arama geçmişi daima cihazda kalır).
+- **İsteğe Bağlı Biyometrik / PIN veya 30 Haneli AES Parolalı Yedekleme:** Kullanıcı ister doğrudan **30 haneli rastgele parola** (Signal benzeri **PBKDF2-HMAC-SHA256 250.000 iterasyon + AES-256-GCM + AAD**) ile `.trsb` yedeği alabilir, ister **Biyometrik / Cihaz PIN'i** seçeneğini açarak anahtarı cihazdaki **Android Keystore** içinde saklayıp tek dokunuşta yedekleyip geri yükleyebilir (yeni cihaz için kurtarma kodu istenirse biyometrik/PIN ile görüntülenir; arama geçmişi daima cihazda kalır).
 - Sistem temasına ve dinamik Material You renklerine uyum sağlar.
 
 ## Gizlilik Garantisi
