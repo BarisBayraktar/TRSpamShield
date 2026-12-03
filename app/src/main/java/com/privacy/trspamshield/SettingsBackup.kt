@@ -191,12 +191,13 @@ object SettingsBackup {
                     GCMParameterSpec(GCM_TAG_BITS, iv)
                 )
                 cipher.updateAAD(header)
-                plaintext = try {
+                val decryptedBytes: ByteArray = try {
                     cipher.doFinal(ciphertext)
                 } catch (_: AEADBadTagException) {
                     throw IllegalArgumentException("Parola hatalı veya yedek dosyası bozulmuş")
                 }
-                val json = String(plaintext, Charsets.UTF_8)
+                plaintext = decryptedBytes
+                val json = String(decryptedBytes, Charsets.UTF_8)
                 importFromJson(json).getOrThrow()
             } finally {
                 Arrays.fill(passChars, '\u0000')
