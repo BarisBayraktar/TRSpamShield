@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -56,18 +55,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.util.Arrays
 import java.util.concurrent.Executors
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             TrSpamShieldTheme {
-                SpamShieldScreen()
+                SpamShieldScreen(activity = this)
             }
         }
     }
@@ -112,7 +112,7 @@ private fun formatPassphraseTwoLines(passphrase: String): String {
 }
 
 @Composable
-fun SpamShieldScreen() {
+fun SpamShieldScreen(activity: FragmentActivity) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val roleManager = remember { context.getSystemService(RoleManager::class.java) }
@@ -126,6 +126,8 @@ fun SpamShieldScreen() {
         mutableStateOf(roleManager?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true)
     }
     var hasContactsPerm by remember { mutableStateOf(hasContactsPermission(context)) }
+    var canUseDeviceAuth by remember { mutableStateOf(BackupKeyVault.canAuthenticate(context)) }
+    var hasVaultKey by remember { mutableStateOf(BackupKeyVault.hasStoredPassphrase(context)) }
     var settings by remember { mutableStateOf(TrSpamEngine.loadSettings(context)) }
     var logs by remember { mutableStateOf(TrSpamEngine.getBlockedLogs(context)) }
 
@@ -141,11 +143,13 @@ fun SpamShieldScreen() {
     var backupIsError by remember { mutableStateOf(false) }
     var isBackupBusy by remember { mutableStateOf(false) }
     var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
-    var showExportDialog by remember { mutableStateOf(false) }
+    var showManualExportDialog by remember { mutableStateOf(false) }
+    var recoveryCodeToShow by remember { mutableStateOf<String?>(null) }
     var passphraseCopied by remember { mutableStateOf(false) }
     var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
     var restorePassphrase by remember { mutableStateOf("") }
     var restoreDialogError by remember { mutableStateOf<String?>(null) }
+    var restoreDialogHint by remember { mutableStateOf<String?>(null) }
 
     fun updateSettings(updated: FilterSettings) {
         settings = updated
@@ -173,6 +177,7 @@ fun SpamShieldScreen() {
         pendingImportBytes = null
         restorePassphrase = ""
         restoreDialogError = null
+        restoreDialogHint = null
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -180,7 +185,7 @@ fun SpamShieldScreen() {
     ) { uri ->
         val passphrase = pendingExportPassphrase
         pendingExportPassphrase = null
-        showExportDialog = false
+        showManualExportDialog = false
         passphraseCopied = false
         if (uri != null && passphrase != null) {
             val snapshot = settings
@@ -198,7 +203,11 @@ fun SpamShieldScreen() {
                     isBackupBusy = false
                     backupIsError = result.isFailure
                     backupStatus = if (result.isSuccess) {
-                        "Şifreli yedek (.trsb) kaydedildi. 30 haneli parolanızı güvenli bir yerde saklayın."
+                        if (hasVaultKey) {
+                            "Şifreli yedek (.trsb) kaydedildi. Yeni cihaza geçmek için 'Kurtarma Kodu' ile 30 haneli kodu saklayabilirsiniz."
+                        } else {
+                            "Şifreli yedek (.trsb) kaydedildi. 30 haneli parolanızı güvenli bir yerde saklayın."
+                        }
                     } else {
                         "Yedekleme başarısız: ${result.exceptionOrNull()?.localizedMessage ?: "Bilinmeyen hata"}"
                     }
@@ -225,8 +234,58 @@ fun SpamShieldScreen() {
                     readResult.onSuccess { bytes ->
                         if (SettingsBackup.isEncryptedBackup(bytes)) {
                             clearPendingImport()
-                            pendingImportBytes = bytes
-                            backupStatus = null
+                            if (canUseDeviceAuth && BackupKeyVault.hasStoredPassphrase(context)) {
+                                backupStatus = "Biyometrik / PIN doğrulaması bekleniyor..."
+                                BackupKeyVault.authenticate(
+                                    activity = activity,
+                                    title = "Şifreli Yedeği Aç",
+                                    subtitle = "Parmak izi veya cihaz PIN'i ile doğrulayın",
+                                    onSuccess = {
+                                        val vaultResult = BackupKeyVault.loadPassphrase(context)
+                                        vaultResult.onSuccess { storedPassphrase ->
+                                            val dataCopy = bytes.copyOf()
+                                            isBackupBusy = true
+                                            backupIsError = false
+                                            backupStatus = "Şifreli yedek çözülüyor..."
+                                            ioExecutor.execute {
+                                                val decrypted = SettingsBackup.decryptBackup(dataCopy, storedPassphrase)
+                                                Arrays.fill(dataCopy, 0.toByte())
+                                                mainExecutor.execute {
+                                                    isBackupBusy = false
+                                                    decrypted.onSuccess { restored ->
+                                                        Arrays.fill(bytes, 0.toByte())
+                                                        applyRestoredSettings(restored)
+                                                    }.onFailure {
+                                                        // Yedek başka bir cihazda oluşturulmuş olabilir: 30 haneli kurtarma kodu sor
+                                                        pendingImportBytes = bytes
+                                                        restoreDialogHint = "Bu cihazdaki anahtar eşleşmedi (farklı cihaz yedeği olabilir). 30 haneli kurtarma kodunu girin."
+                                                        backupStatus = null
+                                                    }
+                                                }
+                                            }
+                                        }.onFailure {
+                                            pendingImportBytes = bytes
+                                            restoreDialogHint = "Kayıtlı anahtar okunamadı. 30 haneli kurtarma kodunu girin."
+                                            backupStatus = null
+                                        }
+                                    },
+                                    onCancel = {
+                                        // İptal ederse isterse elle kurtarma kodu girebilsin
+                                        pendingImportBytes = bytes
+                                        restoreDialogHint = "Doğrulama iptal edildi. İsterseniz 30 haneli kurtarma kodunu girerek açabilirsiniz."
+                                        backupStatus = null
+                                    },
+                                    onError = { msg ->
+                                        pendingImportBytes = bytes
+                                        restoreDialogHint = "Doğrulama başarısız ($msg). 30 haneli kurtarma kodunu girin."
+                                        backupStatus = null
+                                    }
+                                )
+                            } else {
+                                pendingImportBytes = bytes
+                                restoreDialogHint = "Yedeği oluştururken aldığınız 30 haneli kurtarma kodunu girin (boşluklar yok sayılır)."
+                                backupStatus = null
+                            }
                         } else {
                             // Eski şifresiz JSON yedekleri ile geriye dönük uyumluluk
                             val plainResult = SettingsBackup.importFromJson(String(bytes, Charsets.UTF_8))
@@ -270,10 +329,20 @@ fun SpamShieldScreen() {
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasRole = roleManager?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
-                hasContactsPerm = hasContactsPermission(context)
-                logs = TrSpamEngine.getBlockedLogs(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasRole = roleManager?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
+                    hasContactsPerm = hasContactsPermission(context)
+                    canUseDeviceAuth = BackupKeyVault.canAuthenticate(context)
+                    hasVaultKey = BackupKeyVault.hasStoredPassphrase(context)
+                    logs = TrSpamEngine.getBlockedLogs(context)
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    // Uygulama arka plana giderken 30 haneli kurtarma kodunu ekrandan gizle
+                    recoveryCodeToShow = null
+                    passphraseCopied = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -281,6 +350,7 @@ fun SpamShieldScreen() {
             lifecycleOwner.lifecycle.removeObserver(observer)
             clearPendingImport()
             pendingExportPassphrase = null
+            recoveryCodeToShow = null
             ioExecutor.shutdown()
         }
     }
@@ -300,11 +370,11 @@ fun SpamShieldScreen() {
         }
     }
 
-    val currentPassphrase = pendingExportPassphrase
-    if (showExportDialog && currentPassphrase != null) {
+    val currentExportPassphrase = pendingExportPassphrase
+    if (showManualExportDialog && currentExportPassphrase != null) {
         AlertDialog(
             onDismissRequest = {
-                showExportDialog = false
+                showManualExportDialog = false
                 pendingExportPassphrase = null
                 passphraseCopied = false
             },
@@ -312,31 +382,29 @@ fun SpamShieldScreen() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Yedeğiniz AES-256-GCM ve PBKDF2-HMAC-SHA256 ile şifrelenir. Bu 30 haneli parolayı kaydedin; parola kaybolursa yedek açılamaz.",
+                        text = "Cihazda ekran kilidi/biyometrik ayarlı olmadığı için 30 haneli parola modu kullanılıyor. Bu parolayı kaydedin; kaybolursa yedek açılamaz.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = formatPassphraseTwoLines(currentPassphrase),
+                            text = formatPassphraseTwoLines(currentExportPassphrase),
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(12.dp)
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            copySensitiveText(context, "TRSpamShield Parola", currentPassphrase)
-                            passphraseCopied = true
-                        }) {
-                            Text(if (passphraseCopied) "Kopyalandı" else "Parolayı Kopyala")
-                        }
+                    OutlinedButton(onClick = {
+                        copySensitiveText(context, "TRSpamShield Parola", currentExportPassphrase)
+                        passphraseCopied = true
+                    }) {
+                        Text(if (passphraseCopied) "Kopyalandı" else "Parolayı Kopyala")
                     }
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    showExportDialog = false
+                    showManualExportDialog = false
                     exportBackupLauncher.launch("trspamshield-backup.trsb")
                 }) {
                     Text("Dosyayı Kaydet")
@@ -344,11 +412,53 @@ fun SpamShieldScreen() {
             },
             dismissButton = {
                 TextButton(onClick = {
-                    showExportDialog = false
+                    showManualExportDialog = false
                     pendingExportPassphrase = null
                     passphraseCopied = false
                 }) {
                     Text("İptal")
+                }
+            }
+        )
+    }
+
+    val visibleRecoveryCode = recoveryCodeToShow
+    if (visibleRecoveryCode != null) {
+        AlertDialog(
+            onDismissRequest = {
+                recoveryCodeToShow = null
+                passphraseCopied = false
+            },
+            title = { Text("30 Haneli Kurtarma Kodu") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Bu kod Android Keystore'da biyometrik/PIN korumalı olarak saklanır. Başka bir telefona geçerken veya fabrika sıfırlaması sonrası şifreli yedeğinizi açmak için bu kodu güvenli bir yerde saklayın.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = formatPassphraseTwoLines(visibleRecoveryCode),
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    OutlinedButton(onClick = {
+                        copySensitiveText(context, "TRSpamShield Kurtarma Kodu", visibleRecoveryCode)
+                        passphraseCopied = true
+                    }) {
+                        Text(if (passphraseCopied) "Kopyalandı" else "Kodu Kopyala")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    recoveryCodeToShow = null
+                    passphraseCopied = false
+                }) {
+                    Text("Kapat")
                 }
             }
         )
@@ -363,7 +473,8 @@ fun SpamShieldScreen() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Yedeği oluştururken aldığınız 30 haneli parolayı girin (boşluklar yok sayılır).",
+                        text = restoreDialogHint
+                            ?: "Yedeği oluştururken aldığınız 30 haneli kurtarma kodunu girin (boşluklar yok sayılır).",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
@@ -709,16 +820,43 @@ fun SpamShieldScreen() {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Bulut yedekleme kapalıdır. Ayarlar, özel kurallar ve beyaz liste yalnızca 30 haneli parolalı AES-256-GCM (.trsb) yedeği veya yerel cihaz aktarımı ile taşınır (arama kayıtları cihazda kalır).",
+                            text = if (canUseDeviceAuth) {
+                                "Bulut yedekleme kapalıdır. Parmak izi veya cihaz PIN'i ile tek dokunuşta AES-256-GCM (.trsb) yedek alıp geri yükleyebilirsiniz; anahtar Android Keystore'da saklanır (arama kayıtları cihazda kalır)."
+                            } else {
+                                "Bulut yedekleme kapalıdır. Cihazda ekran kilidi/biyometrik ayarlı olmadığı için 30 haneli parola ile AES-256-GCM (.trsb) şifreli yedekleme kullanılır."
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 enabled = !isBackupBusy,
                                 onClick = {
-                                    pendingExportPassphrase = SettingsBackup.generatePassphrase()
-                                    passphraseCopied = false
-                                    showExportDialog = true
+                                    if (canUseDeviceAuth) {
+                                        BackupKeyVault.authenticate(
+                                            activity = activity,
+                                            title = "Yedeği Şifrele",
+                                            subtitle = "Parmak izi veya cihaz PIN'i ile doğrulayın",
+                                            onSuccess = {
+                                                val keyResult = BackupKeyVault.getOrCreatePassphrase(context)
+                                                keyResult.onSuccess { passphrase ->
+                                                    hasVaultKey = true
+                                                    pendingExportPassphrase = passphrase
+                                                    exportBackupLauncher.launch("trspamshield-backup.trsb")
+                                                }.onFailure { err ->
+                                                    backupIsError = true
+                                                    backupStatus = "Anahtar kasası hatası: ${err.localizedMessage ?: "Bilinmeyen hata"}"
+                                                }
+                                            },
+                                            onError = { msg ->
+                                                backupIsError = true
+                                                backupStatus = "Doğrulama başarısız: $msg"
+                                            }
+                                        )
+                                    } else {
+                                        pendingExportPassphrase = SettingsBackup.generatePassphrase()
+                                        passphraseCopied = false
+                                        showManualExportDialog = true
+                                    }
                                 }
                             ) {
                                 Text("Şifreli Yedekle")
@@ -730,6 +868,33 @@ fun SpamShieldScreen() {
                                 }
                             ) {
                                 Text("Geri Yükle")
+                            }
+                        }
+                        if (canUseDeviceAuth && hasVaultKey) {
+                            TextButton(
+                                enabled = !isBackupBusy,
+                                onClick = {
+                                    BackupKeyVault.authenticate(
+                                        activity = activity,
+                                        title = "Kurtarma Kodunu Göster",
+                                        subtitle = "Yeni cihaz aktarımı için 30 haneli kodu görüntüleyin",
+                                        onSuccess = {
+                                            BackupKeyVault.loadPassphrase(context).onSuccess { code ->
+                                                passphraseCopied = false
+                                                recoveryCodeToShow = code
+                                            }.onFailure { err ->
+                                                backupIsError = true
+                                                backupStatus = "Kurtarma kodu okunamadı: ${err.localizedMessage ?: "Bilinmeyen hata"}"
+                                            }
+                                        },
+                                        onError = { msg ->
+                                            backupIsError = true
+                                            backupStatus = "Doğrulama başarısız: $msg"
+                                        }
+                                    )
+                                }
+                            ) {
+                                Text("30 Haneli Kurtarma Kodunu Göster")
                             }
                         }
                         backupStatus?.let { msg ->
