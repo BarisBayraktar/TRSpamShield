@@ -6,6 +6,3 @@ Türkiye'deki tüm GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV
 - **Sıfır İnternet İzni:** `AndroidManifest.xml` dosyasında `INTERNET` izni yoktur.
 - **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda tutulur.
 - **Beyaz Liste & Rehber Koruması:** Kendi bankanız, kargonuz veya rehberinizdeki kişiler asla engellenmez.
-
-## Otomatik APK Derleme
-Kodu GitHub'a yüklediğinizde **Actions** sekmesinde otomatik olarak `TRSpamShield-debug-apk` üretilir.
