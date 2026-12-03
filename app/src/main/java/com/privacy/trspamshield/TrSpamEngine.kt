@@ -33,10 +33,23 @@ data class BlockedLogEntry(
 )
 
 object TrSpamEngine {
+    const val MAX_REGEX_LENGTH = 128
+    const val MAX_CUSTOM_REGEX_COUNT = 200
+    const val MAX_WHITELIST_COUNT = 1000
+    const val MAX_WHITELIST_ENTRY_LENGTH = 32
+
     private const val PREFS_NAME = "tr_spam_shield_prefs"
     private const val LOGS_PREFS_NAME = "tr_spam_shield_logs"
     private const val KEY_BLOCK_LOG = "block_log"
+    private const val MAX_EVALUATED_RAW_LENGTH = 64
+    private const val MAX_LOG_FIELD_LENGTH = 120
+    private const val MAX_REGEX_QUANTIFIER = 32
+
+    private val logLock = Any()
     private val HIDDEN_NUMBER_TOKENS = setOf("private", "unknown", "anonymous", "restricted")
+    private val NESTED_QUANTIFIER_PATTERN =
+        Regex("\\([^)]*(?:\\||\\+|\\*|\\{\\d)[^)]*\\)\\s*(?:\\+|\\*|\\{\\d)")
+    private val BOUNDED_QUANTIFIER_PATTERN = Regex("\\{(\\d+)(?:,(\\d*))?\\}")
 
     // 1. Türk Telekom, Turkcell, Vodafone (Mobil & Sabit & Kampanya Hatları)
     private val OPERATOR_PATTERNS = listOf(
@@ -114,7 +127,15 @@ object TrSpamEngine {
     )
 
     fun isValidRegex(pattern: String): Boolean {
-        if (pattern.isBlank()) return false
+        if (pattern.isBlank() || pattern.length > MAX_REGEX_LENGTH) return false
+        if (pattern.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
+        if (NESTED_QUANTIFIER_PATTERN.containsMatchIn(pattern)) return false
+        for (match in BOUNDED_QUANTIFIER_PATTERN.findAll(pattern)) {
+            val min = match.groupValues[1].toIntOrNull() ?: return false
+            val maxStr = match.groupValues[2]
+            val max = if (maxStr.isEmpty()) min else (maxStr.toIntOrNull() ?: return false)
+            if (min > MAX_REGEX_QUANTIFIER || max > MAX_REGEX_QUANTIFIER) return false
+        }
         return runCatching { Regex(pattern) }.isSuccess
     }
 
@@ -157,7 +178,7 @@ object TrSpamEngine {
         settings: FilterSettings,
         isHiddenPresentation: Boolean = false
     ): Decision {
-        val trimmedRaw = rawNumber?.trim().orEmpty()
+        val trimmedRaw = rawNumber?.trim()?.take(MAX_EVALUATED_RAW_LENGTH).orEmpty()
         val normalized = normalizeTrNumber(trimmedRaw)
         val isHidden = isHiddenPresentation ||
             trimmedRaw.isEmpty() ||
@@ -244,17 +265,27 @@ object TrSpamEngine {
         } else {
             normalized
         }
-        for (pattern in customRegexList) {
+        val safeRaw = rawNumber.take(MAX_EVALUATED_RAW_LENGTH)
+        for (pattern in customRegexList.take(MAX_CUSTOM_REGEX_COUNT)) {
+            if (!isValidRegex(pattern)) continue
             val regex = runCatching { Regex(pattern) }.getOrNull() ?: continue
             if (
                 regex.containsMatchIn(normalized) ||
                 regex.containsMatchIn(zeroPrefixed) ||
-                regex.containsMatchIn(rawNumber)
+                regex.containsMatchIn(safeRaw)
             ) {
                 return Decision(true, "Özel Kural: $pattern")
             }
         }
         return Decision(false, "Temiz")
+    }
+
+    fun sanitizeLogField(value: String): String {
+        return value
+            .replace(Regex("[\\r\\n|]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(MAX_LOG_FIELD_LENGTH)
     }
 
     fun parseBlockedLog(line: String): BlockedLogEntry? {
@@ -269,6 +300,9 @@ object TrSpamEngine {
     }
 
     fun loadSettings(context: Context): FilterSettings {
+        synchronized(logLock) {
+            migrateLegacyLogsIfNeeded(context)
+        }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return FilterSettings(
             blockAllOperators = prefs.getBoolean("block_operators", true),
@@ -318,31 +352,39 @@ object TrSpamEngine {
     }
 
     fun logBlockedCall(context: Context, number: String, reason: String) {
-        migrateLegacyLogsIfNeeded(context)
-        val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
-        val timestamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
-        val entry = "$timestamp | $number | $reason"
-        val current = prefs.getString(KEY_BLOCK_LOG, "") ?: ""
-        val updated = (listOf(entry) + current.lines().filter { it.isNotBlank() })
-            .take(100)
-            .joinToString("\n")
-        prefs.edit().putString(KEY_BLOCK_LOG, updated).apply()
+        synchronized(logLock) {
+            migrateLegacyLogsIfNeeded(context)
+            val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
+            val timestamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+            val safeNumber = sanitizeLogField(number).ifEmpty { "Gizli Numara" }
+            val safeReason = sanitizeLogField(reason).ifEmpty { "Engellendi" }
+            val entry = "$timestamp | $safeNumber | $safeReason"
+            val current = prefs.getString(KEY_BLOCK_LOG, "") ?: ""
+            val updated = (listOf(entry) + current.lines().filter { it.isNotBlank() })
+                .take(100)
+                .joinToString("\n")
+            prefs.edit().putString(KEY_BLOCK_LOG, updated).apply()
+        }
     }
 
     fun getBlockedLogs(context: Context): List<String> {
-        migrateLegacyLogsIfNeeded(context)
-        val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
-        return (prefs.getString(KEY_BLOCK_LOG, "") ?: "")
-            .lines()
-            .filter { it.isNotBlank() }
+        synchronized(logLock) {
+            migrateLegacyLogsIfNeeded(context)
+            val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
+            return (prefs.getString(KEY_BLOCK_LOG, "") ?: "")
+                .lines()
+                .filter { it.isNotBlank() }
+        }
     }
 
     fun clearBlockedLogs(context: Context) {
-        val settingsPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (settingsPrefs.contains(KEY_BLOCK_LOG)) {
-            settingsPrefs.edit().remove(KEY_BLOCK_LOG).apply()
+        synchronized(logLock) {
+            val settingsPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (settingsPrefs.contains(KEY_BLOCK_LOG)) {
+                settingsPrefs.edit().remove(KEY_BLOCK_LOG).apply()
+            }
+            val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().remove(KEY_BLOCK_LOG).apply()
         }
-        val prefs = context.getSharedPreferences(LOGS_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().remove(KEY_BLOCK_LOG).apply()
     }
 }

@@ -9,12 +9,12 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 - **Beyaz Liste & Rehber Koruması:** Bankanız, kargonuz veya rehberinizdeki kişiler öncelikli olarak izin alır. Engellenen aramalar listesinden tek tıkla beyaz listeye ekleme yapılabilir.
 - **Sadece Rehber Modu (Nükleer Mod):** Rehber izni verildiğinde rehber ve beyaz liste dışındaki tüm aramaları engeller. Rehber izni yoksa güvenlik amacıyla geçici olarak devre dışı kalır.
 - **Özel Regex Kuralları & Numara Test Aracı:** Kendi kurallarınızı doğrulamalı olarak ekleyebilir ve herhangi bir numarayı canlı test edebilirsiniz.
-- **Yedekleme & Geri Yükleme:** Android Otomatik Yedekleme (`allowBackup`) ve yerel JSON dışa/içe aktarma desteği ile filtre ayarları, özel regex kuralları ve beyaz liste kolayca korunup aktarılabilir; engellenen arama geçmişi bulut yedeği dışında bırakılır.
+- **Signal Benzeri Şifreli Yedekleme & Geri Yükleme:** Bulut yedekleme (`cloud-backup`) tamamen kapalıdır. Ayarlar, özel regex kuralları ve beyaz liste **30 haneli rastgele parola** ile **PBKDF2-HMAC-SHA256 (250.000 iterasyon) + AES-256-GCM (AAD doğrulamalı)** `.trsb` dosyası olarak dışa/içe aktarılabilir; ayrıca Android 12+ yerel cihazdan cihaza aktarım (`device-transfer`) desteklenir (arama geçmişi daima cihazda kalır).
 - **Android 15 (Edge-to-Edge) & Karanlık Tema Desteği:** Sistem temasına ve dinamik Material You renklerine uyum sağlar.
 
 ## Gizlilik Garantisi
-- **Sıfır İnternet İzni:** `AndroidManifest.xml` dosyasında `INTERNET` izni yoktur.
-- **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda tutulur; engellenen arama kayıtları Android Otomatik Yedekleme dışında (`tr_spam_shield_logs`) saklanır.
+- **Sıfır İnternet İzni & Bulut Yedeği Yok:** `AndroidManifest.xml` dosyasında `INTERNET` izni yoktur; `allowBackup="false"` ve `<cloud-backup>` kaldırıldığı için hiçbir veri buluta gönderilmez.
+- **%100 Yerel İşleme:** Numara kontrolü ve son 100 engelleme kaydı yalnızca cihazınızda (`tr_spam_shield_logs`) tutulur; cihaz aktarımında dahi dışarı çıkarılmaz.
 - **Minimum İzinler:** Yalnızca `READ_CONTACTS` (rehber koruması için isteğe bağlı) ve Android `ROLE_CALL_SCREENING` (varsayılan çağrı tarama uygulaması rolü) kullanılır.
 
 ## Gereksinimler

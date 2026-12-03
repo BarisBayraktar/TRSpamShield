@@ -9,6 +9,7 @@ import android.telecom.CallScreeningService
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class SpamCallScreeningService : CallScreeningService() {
 
@@ -16,20 +17,26 @@ class SpamCallScreeningService : CallScreeningService() {
 
     override fun onScreenCall(callDetails: Call.Details) {
         if (callDetails.callDirection != Call.Details.DIRECTION_INCOMING) {
-            respondToCall(callDetails, CallResponse.Builder().build())
+            respondToCall(callDetails, allowResponse())
             return
         }
 
-        screeningExecutor.execute {
-            val response = try {
-                screenIncomingCall(callDetails)
-            } catch (_: Exception) {
-                CallResponse.Builder()
-                    .setDisallowCall(false)
-                    .setRejectCall(false)
-                    .build()
+        if (screeningExecutor.isShutdown) {
+            respondToCall(callDetails, allowResponse())
+            return
+        }
+
+        try {
+            screeningExecutor.execute {
+                val response = try {
+                    screenIncomingCall(callDetails)
+                } catch (_: Exception) {
+                    allowResponse()
+                }
+                respondToCall(callDetails, response)
             }
-            respondToCall(callDetails, response)
+        } catch (_: RejectedExecutionException) {
+            respondToCall(callDetails, allowResponse())
         }
     }
 
@@ -38,8 +45,18 @@ class SpamCallScreeningService : CallScreeningService() {
         super.onDestroy()
     }
 
+    private fun allowResponse(): CallResponse {
+        return CallResponse.Builder()
+            .setDisallowCall(false)
+            .setRejectCall(false)
+            .build()
+    }
+
     private fun screenIncomingCall(callDetails: Call.Details): CallResponse {
+        // RFC 3966 tel: URI parametrelerini (;phone-context=... vb.) temizle
         val rawNumber = callDetails.handle?.schemeSpecificPart
+            ?.substringBefore(';')
+            ?.trim()
         val isHiddenPresentation =
             callDetails.handlePresentation != TelecomManager.PRESENTATION_ALLOWED
         val settings = TrSpamEngine.loadSettings(applicationContext)
@@ -88,10 +105,7 @@ class SpamCallScreeningService : CallScreeningService() {
                 .setSkipCallLog(false)
                 .build()
         } else {
-            CallResponse.Builder()
-                .setDisallowCall(false)
-                .setRejectCall(false)
-                .build()
+            allowResponse()
         }
     }
 

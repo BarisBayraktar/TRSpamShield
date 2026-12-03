@@ -125,4 +125,23 @@ class TrSpamEngineTest {
 
         assertNull(TrSpamEngine.parseBlockedLog("hatali satir"))
     }
+
+    @Test
+    fun securityHardening_rejectsUnsafeRegexAndSanitizesLogFields() {
+        assertFalse(TrSpamEngine.isValidRegex("(\\d+)+x"))
+        assertFalse(TrSpamEngine.isValidRegex("(.*)*9"))
+        assertFalse(TrSpamEngine.isValidRegex("(a|aa)+"))
+        assertFalse(TrSpamEngine.isValidRegex("\\d{500}"))
+        assertFalse(TrSpamEngine.isValidRegex("^" + "1".repeat(200)))
+        assertFalse(TrSpamEngine.isValidRegex("^0212\n123"))
+
+        assertTrue(TrSpamEngine.isValidRegex("^(800|900)\\d{7}$"))
+        assertTrue(TrSpamEngine.isValidRegex("^(\\+90|0)?212\\d{7}$"))
+
+        val sanitized = TrSpamEngine.sanitizeLogField("0532\n123 | sahte\r\nsatir")
+        assertFalse(sanitized.contains('\n'))
+        assertFalse(sanitized.contains('\r'))
+        assertFalse(sanitized.contains('|'))
+        assertEquals("0532 123 sahte satir", sanitized)
+    }
 }

@@ -2,10 +2,14 @@ package com.privacy.trspamshield
 
 import android.Manifest
 import android.app.role.RoleManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,6 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,11 +52,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import java.util.Arrays
+import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,11 +94,30 @@ private fun hasContactsPermission(context: Context): Boolean {
     ) == PackageManager.PERMISSION_GRANTED
 }
 
+private fun copySensitiveText(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    val clip = ClipData.newPlainText(label, text)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    clipboard.setPrimaryClip(clip)
+}
+
+private fun formatPassphraseTwoLines(passphrase: String): String {
+    val groups = passphrase.split(' ')
+    if (groups.size != 6) return passphrase
+    return "${groups.take(3).joinToString(" ")}\n${groups.drop(3).joinToString(" ")}"
+}
+
 @Composable
 fun SpamShieldScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val roleManager = remember { context.getSystemService(RoleManager::class.java) }
+    val ioExecutor = remember { Executors.newSingleThreadExecutor() }
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val isRoleAvailable = remember(roleManager) {
         roleManager?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) == true
     }
@@ -109,29 +136,73 @@ fun SpamShieldScreen() {
     var testNumber by remember { mutableStateOf("") }
     var contactsOnlyWarning by remember { mutableStateOf(false) }
     var pendingContactsOnlyEnable by remember { mutableStateOf(false) }
+
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var backupIsError by remember { mutableStateOf(false) }
+    var isBackupBusy by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var passphraseCopied by remember { mutableStateOf(false) }
+    var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var restorePassphrase by remember { mutableStateOf("") }
+    var restoreDialogError by remember { mutableStateOf<String?>(null) }
 
     fun updateSettings(updated: FilterSettings) {
         settings = updated
         TrSpamEngine.saveSettings(context, updated)
     }
 
+    fun applyRestoredSettings(restored: FilterSettings) {
+        val needsPermForContactsOnly = restored.contactsOnlyMode && !hasContactsPerm
+        val safeRestored = if (needsPermForContactsOnly) {
+            restored.copy(contactsOnlyMode = false)
+        } else {
+            restored
+        }
+        updateSettings(safeRestored)
+        backupIsError = false
+        backupStatus = if (needsPermForContactsOnly) {
+            "Ayarlar geri yüklendi. Rehber izni olmadığı için Sadece Rehber Modu kapalı bırakıldı."
+        } else {
+            "Şifreli yedek başarıyla geri yüklendi."
+        }
+    }
+
+    fun clearPendingImport() {
+        pendingImportBytes?.let { Arrays.fill(it, 0.toByte()) }
+        pendingImportBytes = null
+        restorePassphrase = ""
+        restoreDialogError = null
+    }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        if (uri != null) {
-            val result = runCatching {
-                val json = SettingsBackup.exportToJson(settings)
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(json.toByteArray(Charsets.UTF_8))
-                } ?: error("Dosya yazılamadı")
-            }
-            backupIsError = result.isFailure
-            backupStatus = if (result.isSuccess) {
-                "Yedek başarıyla kaydedildi."
-            } else {
-                "Yedekleme başarısız: ${result.exceptionOrNull()?.localizedMessage ?: "Bilinmeyen hata"}"
+        val passphrase = pendingExportPassphrase
+        pendingExportPassphrase = null
+        showExportDialog = false
+        passphraseCopied = false
+        if (uri != null && passphrase != null) {
+            val snapshot = settings
+            isBackupBusy = true
+            backupIsError = false
+            backupStatus = "Yedek şifreleniyor..."
+            ioExecutor.execute {
+                val result = runCatching {
+                    val encrypted = SettingsBackup.encryptBackup(snapshot, passphrase)
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(encrypted)
+                    } ?: error("Dosya yazılamadı")
+                }
+                mainExecutor.execute {
+                    isBackupBusy = false
+                    backupIsError = result.isFailure
+                    backupStatus = if (result.isSuccess) {
+                        "Şifreli yedek (.trsb) kaydedildi. 30 haneli parolanızı güvenli bir yerde saklayın."
+                    } else {
+                        "Yedekleme başarısız: ${result.exceptionOrNull()?.localizedMessage ?: "Bilinmeyen hata"}"
+                    }
+                }
             }
         }
     }
@@ -140,29 +211,38 @@ fun SpamShieldScreen() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val result = runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
-                } ?: error("Dosya okunamadı")
-                SettingsBackup.importFromJson(raw).getOrThrow()
-            }
-            result.onSuccess { restored ->
-                val needsPermForContactsOnly = restored.contactsOnlyMode && !hasContactsPerm
-                val safeRestored = if (needsPermForContactsOnly) {
-                    restored.copy(contactsOnlyMode = false)
-                } else {
-                    restored
+            isBackupBusy = true
+            backupIsError = false
+            backupStatus = "Yedek dosyası okunuyor..."
+            ioExecutor.execute {
+                val readResult = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        SettingsBackup.readBoundedBytes(stream)
+                    } ?: error("Dosya okunamadı")
                 }
-                updateSettings(safeRestored)
-                backupIsError = false
-                backupStatus = if (needsPermForContactsOnly) {
-                    "Ayarlar geri yüklendi. Rehber izni olmadığı için Sadece Rehber Modu kapalı bırakıldı."
-                } else {
-                    "Ayarlar başarıyla geri yüklendi."
+                mainExecutor.execute {
+                    isBackupBusy = false
+                    readResult.onSuccess { bytes ->
+                        if (SettingsBackup.isEncryptedBackup(bytes)) {
+                            clearPendingImport()
+                            pendingImportBytes = bytes
+                            backupStatus = null
+                        } else {
+                            // Eski şifresiz JSON yedekleri ile geriye dönük uyumluluk
+                            val plainResult = SettingsBackup.importFromJson(String(bytes, Charsets.UTF_8))
+                            Arrays.fill(bytes, 0.toByte())
+                            plainResult.onSuccess { restored ->
+                                applyRestoredSettings(restored)
+                            }.onFailure { err ->
+                                backupIsError = true
+                                backupStatus = "Geri yükleme başarısız: ${err.localizedMessage ?: "Geçersiz yedek dosyası"}"
+                            }
+                        }
+                    }.onFailure { err ->
+                        backupIsError = true
+                        backupStatus = "Geri yükleme başarısız: ${err.localizedMessage ?: "Dosya okunamadı"}"
+                    }
                 }
-            }.onFailure { err ->
-                backupIsError = true
-                backupStatus = "Geri yükleme başarısız: ${err.localizedMessage ?: "Geçersiz yedek dosyası"}"
             }
         }
     }
@@ -199,6 +279,9 @@ fun SpamShieldScreen() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            clearPendingImport()
+            pendingExportPassphrase = null
+            ioExecutor.shutdown()
         }
     }
 
@@ -215,6 +298,127 @@ fun SpamShieldScreen() {
         } else {
             TrSpamEngine.evaluate(testNumber, isContact = false, settings = settings)
         }
+    }
+
+    val currentPassphrase = pendingExportPassphrase
+    if (showExportDialog && currentPassphrase != null) {
+        AlertDialog(
+            onDismissRequest = {
+                showExportDialog = false
+                pendingExportPassphrase = null
+                passphraseCopied = false
+            },
+            title = { Text("30 Haneli Yedek Parolası") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Yedeğiniz AES-256-GCM ve PBKDF2-HMAC-SHA256 ile şifrelenir. Bu 30 haneli parolayı kaydedin; parola kaybolursa yedek açılamaz.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = formatPassphraseTwoLines(currentPassphrase),
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            copySensitiveText(context, "TRSpamShield Parola", currentPassphrase)
+                            passphraseCopied = true
+                        }) {
+                            Text(if (passphraseCopied) "Kopyalandı" else "Parolayı Kopyala")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showExportDialog = false
+                    exportBackupLauncher.launch("trspamshield-backup.trsb")
+                }) {
+                    Text("Dosyayı Kaydet")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showExportDialog = false
+                    pendingExportPassphrase = null
+                    passphraseCopied = false
+                }) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
+
+    if (pendingImportBytes != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isBackupBusy) clearPendingImport()
+            },
+            title = { Text("Şifreli Yedeği Aç") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Yedeği oluştururken aldığınız 30 haneli parolayı girin (boşluklar yok sayılır).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = restorePassphrase,
+                        onValueChange = {
+                            restorePassphrase = it
+                            restoreDialogError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("12345 67890 12345 67890 12345 67890") },
+                        isError = restoreDialogError != null,
+                        supportingText = restoreDialogError?.let { msg -> { Text(msg) } },
+                        enabled = !isBackupBusy
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isBackupBusy,
+                    onClick = {
+                        val candidate = restorePassphrase
+                        if (!SettingsBackup.isValidPassphrase(candidate)) {
+                            restoreDialogError = "Parola tam olarak 30 rakamdan oluşmalıdır"
+                            return@Button
+                        }
+                        val dataCopy = pendingImportBytes?.copyOf() ?: return@Button
+                        isBackupBusy = true
+                        restoreDialogError = null
+                        ioExecutor.execute {
+                            val decrypted = SettingsBackup.decryptBackup(dataCopy, candidate)
+                            Arrays.fill(dataCopy, 0.toByte())
+                            mainExecutor.execute {
+                                isBackupBusy = false
+                                decrypted.onSuccess { restored ->
+                                    clearPendingImport()
+                                    applyRestoredSettings(restored)
+                                }.onFailure { err ->
+                                    restoreDialogError = err.localizedMessage ?: "Parola hatalı veya dosya bozuk"
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isBackupBusy) "Açılıyor..." else "Geri Yükle")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isBackupBusy,
+                    onClick = { clearPendingImport() }
+                ) {
+                    Text("İptal")
+                }
+            }
+        )
     }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -387,7 +591,12 @@ fun SpamShieldScreen() {
                             val trimmed = newRegex.trim()
                             when {
                                 trimmed.isEmpty() -> regexError = "Bir ifade girin"
-                                !TrSpamEngine.isValidRegex(trimmed) -> regexError = "Geçersiz regex ifadesi"
+                                settings.customRegexList.size >= TrSpamEngine.MAX_CUSTOM_REGEX_COUNT ->
+                                    regexError = "En fazla ${TrSpamEngine.MAX_CUSTOM_REGEX_COUNT} kural eklenebilir"
+                                trimmed.length > TrSpamEngine.MAX_REGEX_LENGTH ->
+                                    regexError = "Kural en fazla ${TrSpamEngine.MAX_REGEX_LENGTH} karakter olabilir"
+                                !TrSpamEngine.isValidRegex(trimmed) ->
+                                    regexError = "Geçersiz veya güvenli olmayan regex ifadesi"
                                 else -> {
                                     updateSettings(
                                         settings.copy(customRegexList = settings.customRegexList + trimmed)
@@ -435,12 +644,17 @@ fun SpamShieldScreen() {
                         modifier = Modifier.padding(top = 4.dp),
                         onClick = {
                             val trimmed = newWhitelist.trim()
-                            if (TrSpamEngine.normalizeTrNumber(trimmed).isEmpty()) {
-                                whitelistError = "Geçerli bir telefon numarası girin"
-                            } else {
-                                updateSettings(settings.copy(whitelist = settings.whitelist + trimmed))
-                                newWhitelist = ""
-                                whitelistError = null
+                            when {
+                                settings.whitelist.size >= TrSpamEngine.MAX_WHITELIST_COUNT ->
+                                    whitelistError = "En fazla ${TrSpamEngine.MAX_WHITELIST_COUNT} numara eklenebilir"
+                                trimmed.length > TrSpamEngine.MAX_WHITELIST_ENTRY_LENGTH ||
+                                    TrSpamEngine.normalizeTrNumber(trimmed).isEmpty() ->
+                                    whitelistError = "Geçerli bir telefon numarası girin"
+                                else -> {
+                                    updateSettings(settings.copy(whitelist = settings.whitelist + trimmed))
+                                    newWhitelist = ""
+                                    whitelistError = null
+                                }
                             }
                         }
                     ) { Text("Ekle") }
@@ -488,25 +702,33 @@ fun SpamShieldScreen() {
             }
 
             item {
-                Text("Yedekleme ve Geri Yükleme", fontWeight = FontWeight.Bold)
+                Text("Şifreli Yedekleme ve Geri Yükleme", fontWeight = FontWeight.Bold)
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Android Otomatik Yedekleme etkin: ayarlar, özel kurallar ve beyaz liste cihaz değişiminde otomatik aktarılır (arama kayıtları cihazda kalır).",
+                            text = "Bulut yedekleme kapalıdır. Ayarlar, özel kurallar ve beyaz liste yalnızca 30 haneli parolalı AES-256-GCM (.trsb) yedeği veya yerel cihaz aktarımı ile taşınır (arama kayıtları cihazda kalır).",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                exportBackupLauncher.launch("trspamshield-backup.json")
-                            }) {
-                                Text("Yedekle (JSON)")
+                            OutlinedButton(
+                                enabled = !isBackupBusy,
+                                onClick = {
+                                    pendingExportPassphrase = SettingsBackup.generatePassphrase()
+                                    passphraseCopied = false
+                                    showExportDialog = true
+                                }
+                            ) {
+                                Text("Şifreli Yedekle")
                             }
-                            OutlinedButton(onClick = {
-                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            }) {
+                            OutlinedButton(
+                                enabled = !isBackupBusy,
+                                onClick = {
+                                    importBackupLauncher.launch(arrayOf("*/*"))
+                                }
+                            ) {
                                 Text("Geri Yükle")
                             }
                         }

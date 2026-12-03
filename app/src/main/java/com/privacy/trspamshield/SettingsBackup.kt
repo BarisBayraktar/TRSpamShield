@@ -1,11 +1,37 @@
 package com.privacy.trspamshield
 
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.security.SecureRandom
+import java.util.Arrays
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
 /**
- * Reflection kullanmayan, R8 full-mode ve JVM birim testleriyle uyumlu
- * JSON ayar yedekleme ve geri yükleme yardımcısı.
+ * Signal benzeri 30 haneli parolalı şifreli yedekleme (PBKDF2-HMAC-SHA256 + AES-256-GCM + AAD)
+ * ve reflection kullanmayan, R8 full-mode ve JVM birim testleriyle uyumlu JSON serileştirici.
  */
 object SettingsBackup {
     const val SCHEMA_VERSION = 1
+    const val MAX_BACKUP_BYTES = 256 * 1024
+    const val PASSPHRASE_DIGIT_COUNT = 30
+    const val DEFAULT_KDF_ITERATIONS = 250_000
+
+    private const val MAX_JSON_DEPTH = 16
+    private const val MIN_KDF_ITERATIONS = 100_000
+    private const val MAX_KDF_ITERATIONS = 1_000_000
+    private const val FORMAT_VERSION: Byte = 1
+    private const val SALT_BYTES = 32
+    private const val IV_BYTES = 12
+    private const val AES_KEY_BITS = 256
+    private const val GCM_TAG_BITS = 128
+    private const val HEADER_SIZE = 4 + 1 + 4 + 1 + SALT_BYTES + 1 + IV_BYTES
+    private val MAGIC = byteArrayOf('T'.code.toByte(), 'R'.code.toByte(), 'S'.code.toByte(), 'B'.code.toByte())
 
     private val KNOWN_KEYS = setOf(
         "schemaVersion",
@@ -22,6 +48,173 @@ object SettingsBackup {
         "customRegexList",
         "whitelist"
     )
+
+    fun generatePassphrase(random: SecureRandom = SecureRandom()): String {
+        val sb = StringBuilder(PASSPHRASE_DIGIT_COUNT + 5)
+        for (i in 0 until PASSPHRASE_DIGIT_COUNT) {
+            if (i > 0 && i % 5 == 0) sb.append(' ')
+            sb.append(random.nextInt(10))
+        }
+        return sb.toString()
+    }
+
+    fun normalizePassphrase(passphrase: String): String {
+        return passphrase.replace(Regex("[\\s-]"), "")
+    }
+
+    fun isValidPassphrase(passphrase: String): Boolean {
+        val normalized = normalizePassphrase(passphrase)
+        return normalized.length == PASSPHRASE_DIGIT_COUNT && normalized.all { it in '0'..'9' }
+    }
+
+    fun isEncryptedBackup(data: ByteArray): Boolean {
+        if (data.size < MAGIC.size) return false
+        for (i in MAGIC.indices) {
+            if (data[i] != MAGIC[i]) return false
+        }
+        return true
+    }
+
+    fun readBoundedBytes(inputStream: InputStream, maxBytes: Int = MAX_BACKUP_BYTES): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = inputStream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Yedek dosyası çok büyük (en fazla ${maxBytes / 1024} KB)")
+            }
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
+    }
+
+    fun encryptBackup(
+        settings: FilterSettings,
+        passphrase: String,
+        iterations: Int = DEFAULT_KDF_ITERATIONS,
+        random: SecureRandom = SecureRandom()
+    ): ByteArray {
+        require(isValidPassphrase(passphrase)) {
+            "Parola tam olarak $PASSPHRASE_DIGIT_COUNT rakamdan oluşmalıdır"
+        }
+        require(iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) {
+            "Geçersiz KDF iterasyon sayısı"
+        }
+
+        val plaintext = exportToJson(settings).toByteArray(Charsets.UTF_8)
+        val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+
+        val header = ByteBuffer.allocate(HEADER_SIZE)
+            .put(MAGIC)
+            .put(FORMAT_VERSION)
+            .putInt(iterations)
+            .put(SALT_BYTES.toByte())
+            .put(salt)
+            .put(IV_BYTES.toByte())
+            .put(iv)
+            .array()
+
+        val passChars = normalizePassphrase(passphrase).toCharArray()
+        var keyBytes: ByteArray? = null
+        try {
+            keyBytes = deriveAesKey(passChars, salt, iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(keyBytes, "AES"),
+                GCMParameterSpec(GCM_TAG_BITS, iv)
+            )
+            cipher.updateAAD(header)
+            val ciphertext = cipher.doFinal(plaintext)
+            return ByteArray(header.size + ciphertext.size).apply {
+                System.arraycopy(header, 0, this, 0, header.size)
+                System.arraycopy(ciphertext, 0, this, header.size, ciphertext.size)
+            }
+        } finally {
+            Arrays.fill(passChars, '\u0000')
+            Arrays.fill(plaintext, 0.toByte())
+            keyBytes?.let { Arrays.fill(it, 0.toByte()) }
+        }
+    }
+
+    fun decryptBackup(data: ByteArray, passphrase: String): Result<FilterSettings> {
+        return runCatching {
+            require(data.size <= MAX_BACKUP_BYTES) {
+                "Yedek dosyası çok büyük (en fazla ${MAX_BACKUP_BYTES / 1024} KB)"
+            }
+            require(isEncryptedBackup(data)) {
+                "Geçerli şifreli TRSpamShield yedek dosyası değil"
+            }
+            require(data.size >= HEADER_SIZE + (GCM_TAG_BITS / 8)) {
+                "Yedek dosyası eksik veya bozuk"
+            }
+            require(isValidPassphrase(passphrase)) {
+                "Parola tam olarak $PASSPHRASE_DIGIT_COUNT rakamdan oluşmalıdır"
+            }
+
+            val buffer = ByteBuffer.wrap(data)
+            buffer.position(MAGIC.size)
+            val version = buffer.get()
+            require(version == FORMAT_VERSION) {
+                "Desteklenmeyen şifreli yedek sürümü: $version"
+            }
+            val iterations = buffer.int
+            require(iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) {
+                "Geçersiz KDF iterasyon sayısı"
+            }
+            val saltLen = buffer.get().toInt() and 0xFF
+            require(saltLen == SALT_BYTES) { "Geçersiz salt uzunluğu" }
+            val salt = ByteArray(SALT_BYTES)
+            buffer.get(salt)
+
+            val ivLen = buffer.get().toInt() and 0xFF
+            require(ivLen == IV_BYTES) { "Geçersiz IV uzunluğu" }
+            val iv = ByteArray(IV_BYTES)
+            buffer.get(iv)
+
+            val header = data.copyOfRange(0, HEADER_SIZE)
+            val ciphertext = data.copyOfRange(HEADER_SIZE, data.size)
+
+            val passChars = normalizePassphrase(passphrase).toCharArray()
+            var keyBytes: ByteArray? = null
+            var plaintext: ByteArray? = null
+            try {
+                keyBytes = deriveAesKey(passChars, salt, iterations)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    SecretKeySpec(keyBytes, "AES"),
+                    GCMParameterSpec(GCM_TAG_BITS, iv)
+                )
+                cipher.updateAAD(header)
+                plaintext = try {
+                    cipher.doFinal(ciphertext)
+                } catch (_: AEADBadTagException) {
+                    throw IllegalArgumentException("Parola hatalı veya yedek dosyası bozulmuş")
+                }
+                val json = String(plaintext, Charsets.UTF_8)
+                importFromJson(json).getOrThrow()
+            } finally {
+                Arrays.fill(passChars, '\u0000')
+                keyBytes?.let { Arrays.fill(it, 0.toByte()) }
+                plaintext?.let { Arrays.fill(it, 0.toByte()) }
+            }
+        }
+    }
+
+    private fun deriveAesKey(passphrase: CharArray, salt: ByteArray, iterations: Int): ByteArray {
+        val spec = PBEKeySpec(passphrase, salt, iterations, AES_KEY_BITS)
+        return try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
 
     fun exportToJson(settings: FilterSettings): String {
         val sb = StringBuilder()
@@ -48,6 +241,9 @@ object SettingsBackup {
 
     fun importFromJson(rawJson: String): Result<FilterSettings> {
         return runCatching {
+            require(rawJson.length <= MAX_BACKUP_BYTES) {
+                "Yedek verisi çok büyük (en fazla ${MAX_BACKUP_BYTES / 1024} KB)"
+            }
             val parsed = JsonParser(rawJson).parseRootObject()
             require(parsed.keys.any { it in KNOWN_KEYS }) {
                 "Geçerli TRSpamShield yedek verisi bulunamadı"
@@ -69,22 +265,28 @@ object SettingsBackup {
                     ?: throw IllegalArgumentException("'$key' alanı boolean olmalıdır")
             }
 
-            fun stringSetField(key: String): Set<String> {
-                val value = parsed[key] ?: return emptySet()
+            fun stringSetField(key: String, maxItems: Int): List<String> {
+                val value = parsed[key] ?: return emptyList()
                 val list = value as? List<*>
                     ?: throw IllegalArgumentException("'$key' alanı dizi olmalıdır")
+                require(list.size <= maxItems) {
+                    "'$key' alanı en fazla $maxItems öğe içerebilir"
+                }
                 return list.mapNotNull { item ->
                     val str = item as? String
                         ?: throw IllegalArgumentException("'$key' dizisi yalnızca metin içermelidir")
                     str.trim().takeIf { it.isNotEmpty() }
-                }.toSet()
+                }
             }
 
-            val customRegex = stringSetField("customRegexList")
+            val customRegex = stringSetField("customRegexList", TrSpamEngine.MAX_CUSTOM_REGEX_COUNT)
                 .filter { TrSpamEngine.isValidRegex(it) }
                 .toSet()
-            val whitelist = stringSetField("whitelist")
-                .filter { TrSpamEngine.normalizeTrNumber(it).isNotEmpty() }
+            val whitelist = stringSetField("whitelist", TrSpamEngine.MAX_WHITELIST_COUNT)
+                .filter {
+                    it.length <= TrSpamEngine.MAX_WHITELIST_ENTRY_LENGTH &&
+                        TrSpamEngine.normalizeTrNumber(it).isNotEmpty()
+                }
                 .toSet()
 
             FilterSettings(
@@ -144,6 +346,7 @@ object SettingsBackup {
 
     private class JsonParser(private val input: String) {
         private var pos = 0
+        private var depth = 0
 
         fun parseRootObject(): Map<String, Any?> {
             skipWhitespace()
@@ -171,51 +374,68 @@ object SettingsBackup {
         }
 
         private fun parseObject(): Map<String, Any?> {
-            expect('{')
-            skipWhitespace()
-            val result = LinkedHashMap<String, Any?>()
-            if (peek() == '}') {
-                pos++
-                return result
-            }
-            while (true) {
+            enterNested()
+            try {
+                expect('{')
                 skipWhitespace()
-                val key = parseString()
-                skipWhitespace()
-                expect(':')
-                val value = parseValue()
-                result[key] = value
-                skipWhitespace()
-                when (peek()) {
-                    ',' -> pos++
-                    '}' -> {
-                        pos++
-                        return result
-                    }
-                    else -> throw IllegalArgumentException("Nesne içinde ',' veya '}' bekleniyordu")
+                val result = LinkedHashMap<String, Any?>()
+                if (peek() == '}') {
+                    pos++
+                    return result
                 }
+                while (true) {
+                    skipWhitespace()
+                    val key = parseString()
+                    skipWhitespace()
+                    expect(':')
+                    val value = parseValue()
+                    result[key] = value
+                    skipWhitespace()
+                    when (peek()) {
+                        ',' -> pos++
+                        '}' -> {
+                            pos++
+                            return result
+                        }
+                        else -> throw IllegalArgumentException("Nesne içinde ',' veya '}' bekleniyordu")
+                    }
+                }
+            } finally {
+                depth--
             }
         }
 
         private fun parseArray(): List<Any?> {
-            expect('[')
-            skipWhitespace()
-            val result = ArrayList<Any?>()
-            if (peek() == ']') {
-                pos++
-                return result
-            }
-            while (true) {
-                result.add(parseValue())
+            enterNested()
+            try {
+                expect('[')
                 skipWhitespace()
-                when (peek()) {
-                    ',' -> pos++
-                    ']' -> {
-                        pos++
-                        return result
-                    }
-                    else -> throw IllegalArgumentException("Dizi içinde ',' veya ']' bekleniyordu")
+                val result = ArrayList<Any?>()
+                if (peek() == ']') {
+                    pos++
+                    return result
                 }
+                while (true) {
+                    result.add(parseValue())
+                    skipWhitespace()
+                    when (peek()) {
+                        ',' -> pos++
+                        ']' -> {
+                            pos++
+                            return result
+                        }
+                        else -> throw IllegalArgumentException("Dizi içinde ',' veya ']' bekleniyordu")
+                    }
+                }
+            } finally {
+                depth--
+            }
+        }
+
+        private fun enterNested() {
+            depth++
+            if (depth > MAX_JSON_DEPTH) {
+                throw IllegalArgumentException("JSON iç içe geçme derinliği sınırını aşıyor")
             }
         }
 
