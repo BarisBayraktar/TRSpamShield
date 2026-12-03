@@ -1,0 +1,252 @@
+package com.privacy.trspamshield
+
+import android.content.Context
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class FilterSettings(
+    val blockAllOperators: Boolean = true,      // Türk Telekom, Turkcell, Vodafone
+    val blockTvAndIsp: Boolean = true,          // Digiturk, D-Smart, Superonline, Millenicom, Kablonet, TurkNet
+    val block0850: Boolean = true,              // Tüm 0850 hatları
+    val block444: Boolean = true,               // Tüm 444 hatları
+    val block0800And0900: Boolean = true,       // Tüm 0800 / 0900 hatları
+    val blockVoipCallCenters: Boolean = true,   // 0212 9xx/70x, 0216 2xx/9xx, 0312 5xx/9xx çağrı merkezi blokları
+    val blockHidden: Boolean = true,            // Gizli numaralar
+    val blockForeign: Boolean = false,          // +90 dışı yabancı ülke aramaları
+    val contactsOnlyMode: Boolean = false,      // Sadece rehber + beyaz liste (Nükleer Mod)
+    val allowContacts: Boolean = true,          // Rehberde kayıtlı kişilere her zaman izin ver
+    val customRegexList: Set<String> = emptySet(),
+    val whitelist: Set<String> = emptySet()
+)
+
+data class Decision(
+    val shouldBlock: Boolean,
+    val reason: String
+)
+
+object TrSpamEngine {
+    private const val PREFS_NAME = "tr_spam_shield_prefs"
+
+    // 1. Türk Telekom, Turkcell, Vodafone (Mobil & Sabit & Kampanya Hatları)
+    private val OPERATOR_PATTERNS = listOf(
+        // Türk Telekom / TTNET / Tivibu
+        Regex("^4441444$"),
+        Regex("^4445444$"),
+        Regex("^4440375$"),
+        Regex("^4441500$"),
+        Regex("^4444564$"),
+        Regex("^4448678$"),
+        Regex("^4446891$"),
+        Regex("^3124441444$"),
+        Regex("^55555515\\d{2}$"),   // 0555 555 15 00 / 15 50 / 15 55 vb.
+        Regex("^5551500500$"),
+        Regex("^8003141516$"),
+        Regex("^500$"),
+
+        // Turkcell & Superonline
+        Regex("^532$"),
+        Regex("^532532\\d{4}$"),     // 0532 532 00 00 ve tüm kampanya dış arama serisi
+        Regex("^532755\\d{4}$"),     // Turkcell kurumsal/kampanya bloğu
+        Regex("^532757\\d{4}$"),
+        Regex("^8502221222$"),       // Superonline
+        Regex("^8502220532$"),
+
+        // Vodafone & Vodafone Net
+        Regex("^542$"),
+        Regex("^542542\\d{4}$"),     // 0542 542 00 00 / 00 54 / 00 04 vb. tüm dış arama serisi
+        Regex("^5422254222$"),
+        Regex("^2129420542$"),
+        Regex("^850542\\d{4}$"),
+        Regex("^850549\\d{4}$")
+    )
+
+    // 2. TV Platformları & İnternet Sağlayıcıları (Digiturk, D-Smart, Millenicom, Kablonet, TurkNet)
+    private val TV_AND_ISP_PATTERNS = listOf(
+        // Digiturk / beIN
+        Regex("^212473\\d{4}$"),     // 0212 473 73 73 ve tüm 473 serisi
+        Regex("^8508507373$"),
+        Regex("^8502557373$"),
+
+        // D-Smart
+        Regex("^8502660266$"),
+        Regex("^8505330533$"),
+        Regex("^212478\\d{4}$"),
+
+        // Millenicom
+        Regex("^4440377$"),
+        Regex("^850333\\d{4}$"),
+        Regex("^212982\\d{4}$"),
+        Regex("^212709\\d{4}$"),
+
+        // Türksat Kablonet
+        Regex("^4440126$"),
+        Regex("^8508066009$"),
+        Regex("^8508880126$"),
+
+        // TurkNet
+        Regex("^850288\\d{4}$")
+    )
+
+    // 3. Genel Pazarlama ve Çağrı Merkezi Önekleri
+    private val PREFIX_0850 = Regex("^850\\d{7}$")
+    private val PREFIX_444 = Regex("^444\\d{4}$")
+    private val PREFIX_0800_0900 = Regex("^(800|900)\\d{7}$")
+
+    // Bayi, taahhüt, Digiturk/İnternet satış ve anket çağrı merkezlerinin kullandığı VoIP sabit hat blokları
+    private val VOIP_CALL_CENTER_PATTERNS = listOf(
+        Regex("^2129\\d{6}$"),       // 0212 9xx xx xx (İstanbul Avrupa VoIP / Bayi)
+        Regex("^21270\\d{5}$"),      // 0212 70x xx xx
+        Regex("^2162\\d{6}$"),       // 0216 2xx xx xx (İstanbul Anadolu VoIP / Bayi)
+        Regex("^2169\\d{6}$"),       // 0216 9xx xx xx
+        Regex("^3125\\d{6}$"),       // 0312 5xx xx xx (Ankara VoIP / Çağrı Merkezi)
+        Regex("^3129\\d{6}$")        // 0312 9xx xx xx
+    )
+
+    fun isForeignNumber(raw: String): Boolean {
+        val cleaned = raw.replace(Regex("[\\s\\-()]"), "")
+        if (cleaned.startsWith("+") && !cleaned.startsWith("+90")) return true
+        if (cleaned.startsWith("00") && !cleaned.startsWith("0090")) return true
+        return false
+    }
+
+    fun normalizeTrNumber(raw: String): String {
+        var digits = raw.replace(Regex("[^0-9]"), "")
+        if (digits.startsWith("0090") && digits.length >= 11) {
+            digits = digits.removePrefix("0090")
+        } else if (digits.startsWith("90") && digits.length >= 9) {
+            digits = digits.removePrefix("90")
+        }
+        if (digits.startsWith("0") && (digits.length == 11 || digits.length == 8)) {
+            digits = digits.removePrefix("0")
+        }
+        return digits
+    }
+
+    fun evaluate(rawNumber: String?, isContact: Boolean, settings: FilterSettings): Decision {
+        if (rawNumber.isNullOrBlank()) {
+            return if (settings.blockHidden || settings.contactsOnlyMode) {
+                Decision(true, "Gizli Numara")
+            } else {
+                Decision(false, "İzin Verildi (Gizli)")
+            }
+        }
+
+        val normalized = normalizeTrNumber(rawNumber)
+
+        // 1. Beyaz liste her zaman en yüksek önceliğe sahiptir
+        val normalizedWhitelist = settings.whitelist.map { normalizeTrNumber(it) }
+        if (normalized in normalizedWhitelist) {
+            return Decision(false, "Beyaz Liste")
+        }
+
+        // 2. Rehber koruması
+        if (settings.allowContacts && isContact) {
+            return Decision(false, "Rehberde Kayıtlı")
+        }
+
+        // 3. Sadece Rehber Modu (Nükleer Mod)
+        if (settings.contactsOnlyMode) {
+            return Decision(true, "Sadece Rehber Modu (Kayıtsız Numara)")
+        }
+
+        // 4. Yurt dışı (+90 dışı) aramalar
+        if (settings.blockForeign && isForeignNumber(rawNumber)) {
+            return Decision(true, "Yabancı Ülke Numarası")
+        }
+
+        // 5. Tüm GSM Operatörleri (Türk Telekom, Turkcell, Vodafone)
+        if (settings.blockAllOperators && OPERATOR_PATTERNS.any { it.matches(normalized) }) {
+            return Decision(true, "Operatör Pazarlama / Çağrı Merkezi")
+        }
+
+        // 6. TV & İnternet Sağlayıcıları (Digiturk, D-Smart, Millenicom, Kablonet, TurkNet)
+        if (settings.blockTvAndIsp && TV_AND_ISP_PATTERNS.any { it.matches(normalized) }) {
+            return Decision(true, "TV / İnternet Sağlayıcı Pazarlama")
+        }
+
+        // 7. Tüm 0850 hatları
+        if (settings.block0850 && PREFIX_0850.matches(normalized)) {
+            return Decision(true, "0850 Çağrı Merkezi / Pazarlama")
+        }
+
+        // 8. Tüm 444 hatları
+        if (settings.block444 && PREFIX_444.matches(normalized)) {
+            return Decision(true, "444 Kurumsal Çağrı Merkezi")
+        }
+
+        // 9. Tüm 0800 / 0900 hatları
+        if (settings.block0800And0900 && PREFIX_0800_0900.matches(normalized)) {
+            return Decision(true, "0800 / 0900 Servis Hattı")
+        }
+
+        // 10. Bayi / VoIP Sabit Hat Çağrı Merkezi Blokları
+        if (settings.blockVoipCallCenters && VOIP_CALL_CENTER_PATTERNS.any { it.matches(normalized) }) {
+            return Decision(true, "VoIP / Bayi Çağrı Merkezi Bloğu")
+        }
+
+        // 11. Kullanıcının eklediği özel Regex kuralları
+        for (pattern in settings.customRegexList) {
+            val regex = runCatching { Regex(pattern) }.getOrNull() ?: continue
+            if (regex.containsMatchIn(normalized) || regex.containsMatchIn(rawNumber)) {
+                return Decision(true, "Özel Kural: $pattern")
+            }
+        }
+
+        return Decision(false, "Temiz")
+    }
+
+    fun loadSettings(context: Context): FilterSettings {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return FilterSettings(
+            blockAllOperators = prefs.getBoolean("block_operators", true),
+            blockTvAndIsp = prefs.getBoolean("block_tv_isp", true),
+            block0850 = prefs.getBoolean("block_0850", true),
+            block444 = prefs.getBoolean("block_444", true),
+            block0800And0900 = prefs.getBoolean("block_0800", true),
+            blockVoipCallCenters = prefs.getBoolean("block_voip", true),
+            blockHidden = prefs.getBoolean("block_hidden", true),
+            blockForeign = prefs.getBoolean("block_foreign", false),
+            contactsOnlyMode = prefs.getBoolean("contacts_only", false),
+            allowContacts = prefs.getBoolean("allow_contacts", true),
+            customRegexList = prefs.getStringSet("custom_regex", emptySet())?.toSet() ?: emptySet(),
+            whitelist = prefs.getStringSet("whitelist", emptySet())?.toSet() ?: emptySet()
+        )
+    }
+
+    fun saveSettings(context: Context, settings: FilterSettings) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean("block_operators", settings.blockAllOperators)
+            .putBoolean("block_tv_isp", settings.blockTvAndIsp)
+            .putBoolean("block_0850", settings.block0850)
+            .putBoolean("block_444", settings.block444)
+            .putBoolean("block_0800", settings.block0800And0900)
+            .putBoolean("block_voip", settings.blockVoipCallCenters)
+            .putBoolean("block_hidden", settings.blockHidden)
+            .putBoolean("block_foreign", settings.blockForeign)
+            .putBoolean("contacts_only", settings.contactsOnlyMode)
+            .putBoolean("allow_contacts", settings.allowContacts)
+            .putStringSet("custom_regex", settings.customRegexList)
+            .putStringSet("whitelist", settings.whitelist)
+            .apply()
+    }
+
+    fun logBlockedCall(context: Context, number: String, reason: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val timestamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+        val entry = "$timestamp | $number | $reason"
+        val current = prefs.getString("block_log", "") ?: ""
+        val updated = (listOf(entry) + current.lines().filter { it.isNotBlank() })
+            .take(100)
+            .joinToString("\n")
+        prefs.edit().putString("block_log", updated).apply()
+    }
+
+    fun getBlockedLogs(context: Context): List<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return (prefs.getString("block_log", "") ?: "")
+            .lines()
+            .filter { it.isNotBlank() }
+    }
+}
