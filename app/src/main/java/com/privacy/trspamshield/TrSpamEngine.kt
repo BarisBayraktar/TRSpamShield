@@ -20,6 +20,9 @@ data class FilterSettings(
     val useNoSorgulama: Boolean = true,         // Çevrimiçi kaynak: nosorgulama.com
     val useKiminTelefonu: Boolean = true,       // Çevrimiçi kaynak: kimintelefonu.com
     val useSikayetvar: Boolean = true,          // Çevrimiçi kaynak: sikayetvar.com
+    val onlineProxyMode: OnlineProxyMode = OnlineProxyMode.ORBOT_SOCKS5, // Varsayılan: Orbot/Tor SOCKS5h (fail-closed, gerçek IP sızmaz)
+    val customProxyHost: String = ProxyTunnel.ORBOT_HOST,
+    val customProxyPort: Int = ProxyTunnel.ORBOT_SOCKS5_PORT,
     val customRegexList: Set<String> = emptySet(),
     val whitelist: Set<String> = emptySet()
 )
@@ -393,6 +396,16 @@ object TrSpamEngine {
             useNoSorgulama = prefs.getBoolean("online_use_nosorgulama", true),
             useKiminTelefonu = prefs.getBoolean("online_use_kimintelefonu", true),
             useSikayetvar = prefs.getBoolean("online_use_sikayetvar", true),
+            onlineProxyMode = OnlineProxyMode.fromStorageKey(
+                prefs.getString("online_proxy_mode", OnlineProxyMode.ORBOT_SOCKS5.storageKey)
+            ),
+            customProxyHost = prefs.getString("online_proxy_host", ProxyTunnel.ORBOT_HOST)
+                ?.trim()
+                ?.takeIf { ProxyTunnel.isValidProxyHost(it) }
+                ?: ProxyTunnel.ORBOT_HOST,
+            customProxyPort = prefs.getInt("online_proxy_port", ProxyTunnel.ORBOT_SOCKS5_PORT)
+                .takeIf { ProxyTunnel.isValidProxyPort(it) }
+                ?: ProxyTunnel.ORBOT_SOCKS5_PORT,
             customRegexList = prefs.getStringSet("custom_regex", emptySet())?.toSet() ?: emptySet(),
             whitelist = prefs.getStringSet("whitelist", emptySet())?.toSet() ?: emptySet()
         )
@@ -400,6 +413,12 @@ object TrSpamEngine {
 
     fun saveSettings(context: Context, settings: FilterSettings) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val safeProxyHost = settings.customProxyHost.trim()
+            .takeIf { ProxyTunnel.isValidProxyHost(it) }
+            ?: ProxyTunnel.ORBOT_HOST
+        val safeProxyPort = settings.customProxyPort
+            .takeIf { ProxyTunnel.isValidProxyPort(it) }
+            ?: ProxyTunnel.ORBOT_SOCKS5_PORT
         prefs.edit()
             .putBoolean("block_operators", settings.blockAllOperators)
             .putBoolean("block_tv_isp", settings.blockTvAndIsp)
@@ -415,6 +434,9 @@ object TrSpamEngine {
             .putBoolean("online_use_nosorgulama", settings.useNoSorgulama)
             .putBoolean("online_use_kimintelefonu", settings.useKiminTelefonu)
             .putBoolean("online_use_sikayetvar", settings.useSikayetvar)
+            .putString("online_proxy_mode", settings.onlineProxyMode.storageKey)
+            .putString("online_proxy_host", safeProxyHost)
+            .putInt("online_proxy_port", safeProxyPort)
             .putStringSet("custom_regex", settings.customRegexList.toSet())
             .putStringSet("whitelist", settings.whitelist.toSet())
             .apply()

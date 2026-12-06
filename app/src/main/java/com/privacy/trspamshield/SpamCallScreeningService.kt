@@ -143,11 +143,11 @@ class SpamCallScreeningService : CallScreeningService() {
             }
         }
 
-        // 2. Önbellekte yoksa paralel çevrimiçi yedek sorgu (<= 2.5 sn, fail-open)
+        // 2. Önbellekte yoksa paralel çevrimiçi yedek sorgu (doğrudan <= 2.5 sn, proxy/Orbot <= 3.8 sn, fail-open)
         val lookupResult = OnlineSpamLookup.lookup(
             rawNumber = rawNumber,
             settings = settings,
-            totalTimeoutMs = OnlineSpamLookup.DEFAULT_TOTAL_TIMEOUT_MS,
+            totalTimeoutMs = OnlineSpamLookup.recommendedCallTimeoutMs(settings),
             earlyExitOnSpam = true
         )
 

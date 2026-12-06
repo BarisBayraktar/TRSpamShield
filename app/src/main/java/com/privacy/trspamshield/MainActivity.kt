@@ -186,6 +186,12 @@ fun SpamShieldScreen(activity: FragmentActivity) {
     var pendingContactsOnlyEnable by remember { mutableStateOf(false) }
     var onlineLookupPermWarning by remember { mutableStateOf(false) }
     var pendingOnlineLookupEnable by remember { mutableStateOf(false) }
+    var proxyHostInput by remember { mutableStateOf(settings.customProxyHost) }
+    var proxyPortInput by remember { mutableStateOf(settings.customProxyPort.toString()) }
+    var proxyInputError by remember { mutableStateOf<String?>(null) }
+    var isProxyTestBusy by remember { mutableStateOf(false) }
+    var proxyTestStatus by remember { mutableStateOf<String?>(null) }
+    var proxyTestIsError by remember { mutableStateOf(false) }
 
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var backupIsError by remember { mutableStateOf(false) }
@@ -210,6 +216,10 @@ fun SpamShieldScreen(activity: FragmentActivity) {
         val disabledOnlineLookup = restored.onlineLookupEnabled && !hasContactsPerm
         val safeRestored = TrSpamEngine.resolveEffectiveSettings(restored, hasContactsPerm)
         updateSettings(safeRestored)
+        proxyHostInput = safeRestored.customProxyHost
+        proxyPortInput = safeRestored.customProxyPort.toString()
+        proxyInputError = null
+        proxyTestStatus = null
         backupIsError = false
         val prefix = if (fromLegacyPlaintext) {
             "Eski şifresiz yedek geri yüklendi."
@@ -911,6 +921,155 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                 text = "Not: Truecaller herkese açık ücretsiz bir sorgu API'si sunmadığı için yalnızca tarayıcı kısayolu ile desteklenir.",
                                 style = MaterialTheme.typography.bodySmall
                             )
+                            HorizontalDivider()
+                            Text(
+                                text = "IP Gizleme / Proxy (Orbot / Tor / Özel Proxy)",
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = if (settings.onlineProxyMode.isProxied) {
+                                    "Sıfır Sızıntı / Fail-Closed: Sorgular yalnızca seçili proxy üzerinden gider (hedef alan adı yerel DNS'e sorulmaz, Tor'da her sorgu ayrı devre/çıkış IP'si kullanır, TLS oturumu paylaşılmaz, çerez/uygulama parmak izi gönderilmez). Orbot/proxy kapalıysa doğrudan bağlantıya ASLA düşülmez, gerçek IP sızmaz; çağrı yine de çalar."
+                                } else {
+                                    "Uyarı: Doğrudan modda sorgu siteleri gerçek IP adresinizi görebilir. Gerçek IP'nizi gizlemek için varsayılan Orbot / Tor (SOCKS5h) veya özel proxy seçin."
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OnlineProxyMode.values().toList().chunked(2).forEach { rowModes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowModes.forEach { mode ->
+                                        val selected = settings.onlineProxyMode == mode
+                                        if (selected) {
+                                            Button(
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { }
+                                            ) {
+                                                Text(mode.displayName, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    proxyInputError = null
+                                                    proxyTestStatus = null
+                                                    onlineTestResult = null
+                                                    updateSettings(settings.copy(onlineProxyMode = mode))
+                                                }
+                                            ) {
+                                                Text(mode.displayName, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (
+                                settings.onlineProxyMode == OnlineProxyMode.CUSTOM_SOCKS5 ||
+                                settings.onlineProxyMode == OnlineProxyMode.CUSTOM_HTTP
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    OutlinedTextField(
+                                        value = proxyHostInput,
+                                        onValueChange = {
+                                            proxyHostInput = it
+                                            proxyInputError = null
+                                        },
+                                        modifier = Modifier.weight(2f),
+                                        label = { Text("Proxy Host") },
+                                        placeholder = { Text("127.0.0.1") },
+                                        singleLine = true,
+                                        isError = proxyInputError != null
+                                    )
+                                    OutlinedTextField(
+                                        value = proxyPortInput,
+                                        onValueChange = {
+                                            proxyPortInput = it.filter { ch -> ch in '0'..'9' }.take(5)
+                                            proxyInputError = null
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("Port") },
+                                        placeholder = { Text("9050") },
+                                        singleLine = true,
+                                        isError = proxyInputError != null
+                                    )
+                                }
+                                proxyInputError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                OutlinedButton(onClick = {
+                                    val trimmedHost = proxyHostInput.trim()
+                                    val parsedPort = proxyPortInput.toIntOrNull()
+                                    when {
+                                        !ProxyTunnel.isValidProxyHost(trimmedHost) ->
+                                            proxyInputError = "Geçerli bir IP adresi veya alan adı girin (örn. 127.0.0.1)"
+                                        parsedPort == null || !ProxyTunnel.isValidProxyPort(parsedPort) ->
+                                            proxyInputError = "Port 1 ile 65535 arasında olmalıdır"
+                                        else -> {
+                                            proxyInputError = null
+                                            proxyTestStatus = null
+                                            updateSettings(
+                                                settings.copy(
+                                                    customProxyHost = trimmedHost,
+                                                    customProxyPort = parsedPort
+                                                )
+                                            )
+                                            proxyTestIsError = false
+                                            proxyTestStatus = "Özel proxy kaydedildi ($trimmedHost:$parsedPort)."
+                                        }
+                                    }
+                                }) {
+                                    Text("Proxy Ayarını Kaydet")
+                                }
+                            }
+                            if (settings.onlineProxyMode.isProxied) {
+                                OutlinedButton(
+                                    enabled = !isProxyTestBusy,
+                                    onClick = {
+                                        val endpoint = ProxyTunnel.resolveEndpoint(settings)
+                                        if (endpoint == null) {
+                                            proxyTestIsError = true
+                                            proxyTestStatus = "Geçerli bir proxy adresi ve portu kaydedin."
+                                            return@OutlinedButton
+                                        }
+                                        isProxyTestBusy = true
+                                        proxyTestIsError = false
+                                        proxyTestStatus = "Proxy bağlantısı test ediliyor..."
+                                        ioExecutor.execute {
+                                            val result = ProxyTunnel.testProxyReachability(endpoint)
+                                            mainExecutor.execute {
+                                                isProxyTestBusy = false
+                                                proxyTestIsError = result.isFailure
+                                                proxyTestStatus = result.getOrElse { err ->
+                                                    "Proxy/Orbot erişilemedi (${endpoint.host}:${endpoint.port}): ${err.localizedMessage ?: "Bağlantı reddedildi"}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(if (isProxyTestBusy) "Test Ediliyor..." else "Proxy Bağlantısını Test Et")
+                                }
+                                proxyTestStatus?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        color = if (proxyTestIsError) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
                         }
                         HorizontalDivider()
                         Row(
@@ -1110,7 +1269,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                 val result = OnlineSpamLookup.lookup(
                                     rawNumber = numberSnapshot,
                                     settings = settingsSnapshot,
-                                    totalTimeoutMs = OnlineSpamLookup.MANUAL_TEST_TIMEOUT_MS,
+                                    totalTimeoutMs = OnlineSpamLookup.recommendedManualTimeoutMs(settingsSnapshot),
                                     earlyExitOnSpam = false
                                 )
                                 if (normalized.isNotEmpty() && (result.isSpam || result.hasConclusiveSource)) {

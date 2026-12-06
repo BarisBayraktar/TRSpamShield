@@ -39,6 +39,9 @@ class SettingsBackupTest {
             useNoSorgulama = true,
             useKiminTelefonu = false,
             useSikayetvar = true,
+            onlineProxyMode = OnlineProxyMode.ORBOT_SOCKS5,
+            customProxyHost = "127.0.0.1",
+            customProxyPort = 1080,
             customRegexList = setOf("^555123\\d{4}$", "^0212444.*"),
             whitelist = setOf("0850 222 12 22", "+90 532 111 22 33")
         )
@@ -89,6 +92,9 @@ class SettingsBackupTest {
             useNoSorgulama = true,
             useKiminTelefonu = false,
             useSikayetvar = true,
+            onlineProxyMode = OnlineProxyMode.ORBOT_SOCKS5,
+            customProxyHost = "127.0.0.1",
+            customProxyPort = 1080,
             customRegexList = setOf("^555123\\d{4}$", "^0212444.*"),
             whitelist = setOf("0850 222 12 22", "+90 532 111 22 33")
         )
@@ -119,6 +125,9 @@ class SettingsBackupTest {
         assertTrue(restored.useNoSorgulama)
         assertTrue(restored.useKiminTelefonu)
         assertTrue(restored.useSikayetvar)
+        assertEquals(OnlineProxyMode.ORBOT_SOCKS5, restored.onlineProxyMode)
+        assertEquals(ProxyTunnel.ORBOT_HOST, restored.customProxyHost)
+        assertEquals(ProxyTunnel.ORBOT_SOCKS5_PORT, restored.customProxyPort)
         assertEquals(setOf("^0212945.*"), restored.customRegexList)
         assertEquals(setOf("0850 222 00 00"), restored.whitelist)
     }

@@ -69,16 +69,29 @@ data class HttpResponseData(
  */
 object OnlineSpamLookup {
     const val DEFAULT_TOTAL_TIMEOUT_MS: Long = 2_500L
+    const val PROXY_TOTAL_TIMEOUT_MS: Long = 3_800L
     const val MANUAL_TEST_TIMEOUT_MS: Long = 4_000L
+    const val MANUAL_PROXY_TEST_TIMEOUT_MS: Long = 6_000L
     const val CONNECT_TIMEOUT_MS: Int = 1_200
     const val READ_TIMEOUT_MS: Int = 1_800
+    const val PROXY_CONNECT_TIMEOUT_MS: Int = 1_500
+    const val PROXY_READ_TIMEOUT_MS: Int = 3_000
     const val MAX_RESPONSE_BYTES: Int = 128 * 1024
     const val MAX_COMPRESSED_BYTES: Int = 256 * 1024
 
+    fun recommendedCallTimeoutMs(settings: FilterSettings): Long {
+        return if (settings.onlineProxyMode.isProxied) PROXY_TOTAL_TIMEOUT_MS else DEFAULT_TOTAL_TIMEOUT_MS
+    }
+
+    fun recommendedManualTimeoutMs(settings: FilterSettings): Long {
+        return if (settings.onlineProxyMode.isProxied) MANUAL_PROXY_TEST_TIMEOUT_MS else MANUAL_TEST_TIMEOUT_MS
+    }
+
     private const val MAX_COMMENTS_SCANNED = 50
     private const val MAX_COMMENT_BLOCK_CHARS = 1_024
-    private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) TRSpamShield/1.1"
+    // Uygulama adı, sürüm veya cihaz modeli içermeyen standart mobil tarayıcı User-Agent'ı
+    internal const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private const val SIKAYETVAR_COMPLAINT_THRESHOLD = 3
 
     private val ALLOWED_HTTP_HOSTS = setOf(
@@ -325,9 +338,35 @@ object OnlineSpamLookup {
             )
         }
 
-        val activeConnections = CopyOnWriteArrayList<HttpsURLConnection>()
+        val proxyEndpoint = if (settings.onlineProxyMode.isProxied) {
+            ProxyTunnel.resolveEndpoint(settings)
+                ?: return OnlineLookupResult(
+                    isSpam = false,
+                    reason = "İzin Verildi (Geçersiz Proxy Ayarı — Doğrudan Bağlantı Engellendi)",
+                    hasConclusiveSource = false,
+                    sourceResults = emptyList()
+                )
+        } else {
+            null
+        }
+
+        val activeClosers = CopyOnWriteArrayList<() -> Unit>()
         val effectiveFetcher: (String, Boolean) -> HttpResponseData = fetcher ?: { url, follow ->
-            defaultHttpGet(url, follow, activeConnections)
+            if (proxyEndpoint != null) {
+                // Fail-closed: proxy seçiliyken asla doğrudan bağlantıya düşme
+                ProxyTunnel.httpsGetViaProxy(
+                    urlString = url,
+                    endpoint = proxyEndpoint,
+                    userAgent = USER_AGENT,
+                    connectTimeoutMs = PROXY_CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = PROXY_READ_TIMEOUT_MS,
+                    maxCompressedBytes = MAX_COMPRESSED_BYTES,
+                    maxResponseBytes = MAX_RESPONSE_BYTES,
+                    activeClosers = activeClosers
+                )
+            } else {
+                defaultHttpGet(url, follow, activeClosers)
+            }
         }
 
         val completionService = ExecutorCompletionService<SourceLookupResult>(lookupExecutor)
@@ -384,10 +423,10 @@ object OnlineSpamLookup {
             }
         } finally {
             // Erken çıkış veya zaman aşımında bekleyen soketleri hemen kapat
-            for (connection in activeConnections) {
-                runCatching { connection.disconnect() }
+            for (close in activeClosers) {
+                runCatching { close() }
             }
-            activeConnections.clear()
+            activeClosers.clear()
             for (future in futures) {
                 if (!future.isDone) {
                     future.cancel(true)
@@ -409,8 +448,9 @@ object OnlineSpamLookup {
 
         val hasCleanSource = collected.any { it.outcome == LookupOutcome.CLEAN }
         val reason = when {
-            hasCleanSource -> "Temiz (Çevrimiçi)"
-            timedOut -> "İzin Verildi (Zaman Aşımı)"
+            hasCleanSource -> if (proxyEndpoint != null) "Temiz (Çevrimiçi / Proxy)" else "Temiz (Çevrimiçi)"
+            timedOut -> if (proxyEndpoint != null) "İzin Verildi (Proxy Zaman Aşımı)" else "İzin Verildi (Zaman Aşımı)"
+            proxyEndpoint != null -> "İzin Verildi (Proxy/Orbot Erişilemedi — IP Korundu)"
             else -> "İzin Verildi (Ağ/Kaynak Erişilemedi)"
         }
         return OnlineLookupResult(
@@ -717,7 +757,7 @@ object OnlineSpamLookup {
     private fun defaultHttpGet(
         urlString: String,
         followRedirects: Boolean,
-        activeConnections: CopyOnWriteArrayList<HttpsURLConnection>
+        activeClosers: CopyOnWriteArrayList<() -> Unit>
     ): HttpResponseData {
         require(isAllowedHttpUrl(urlString)) { "İzin verilmeyen sorgu adresi" }
         val rawConn = URL(urlString).openConnection()
@@ -732,10 +772,12 @@ object OnlineSpamLookup {
             useCaches = false
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
-            setRequestProperty("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.5")
+            setRequestProperty("Accept-Language", "tr-TR,tr;q=0.9")
             setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Connection", "close")
         }
-        activeConnections.add(connection)
+        val closer: () -> Unit = { connection.disconnect() }
+        activeClosers.add(closer)
         return try {
             val statusCode = connection.responseCode
             val location = connection.getHeaderField("Location")
@@ -757,7 +799,7 @@ object OnlineSpamLookup {
             }
             HttpResponseData(statusCode = statusCode, locationHeader = location, body = body)
         } finally {
-            activeConnections.remove(connection)
+            activeClosers.remove(closer)
             connection.disconnect()
         }
     }

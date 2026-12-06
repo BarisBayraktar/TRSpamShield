@@ -17,7 +17,7 @@ import javax.crypto.spec.SecretKeySpec
  * ve reflection kullanmayan, R8 full-mode ve JVM birim testleriyle uyumlu JSON serileştirici.
  */
 object SettingsBackup {
-    const val SCHEMA_VERSION = 2
+    const val SCHEMA_VERSION = 3
     const val MAX_BACKUP_BYTES = 256 * 1024
     const val PASSPHRASE_DIGIT_COUNT = 30
     const val DEFAULT_KDF_ITERATIONS = 250_000
@@ -51,6 +51,9 @@ object SettingsBackup {
         "useNoSorgulama",
         "useKiminTelefonu",
         "useSikayetvar",
+        "onlineProxyMode",
+        "customProxyHost",
+        "customProxyPort",
         "customRegexList",
         "whitelist"
     )
@@ -241,6 +244,13 @@ object SettingsBackup {
         sb.append("  \"useNoSorgulama\": ").append(settings.useNoSorgulama).append(",\n")
         sb.append("  \"useKiminTelefonu\": ").append(settings.useKiminTelefonu).append(",\n")
         sb.append("  \"useSikayetvar\": ").append(settings.useSikayetvar).append(",\n")
+        sb.append("  \"onlineProxyMode\": \"")
+        appendEscaped(sb, settings.onlineProxyMode.storageKey)
+        sb.append("\",\n")
+        sb.append("  \"customProxyHost\": \"")
+        appendEscaped(sb, settings.customProxyHost)
+        sb.append("\",\n")
+        sb.append("  \"customProxyPort\": ").append(settings.customProxyPort).append(",\n")
         sb.append("  \"customRegexList\": ")
         appendStringArray(sb, settings.customRegexList.sorted())
         sb.append(",\n")
@@ -302,6 +312,38 @@ object SettingsBackup {
                 }
                 .toSet()
 
+            val proxyModeRaw = parsed["onlineProxyMode"]
+            val onlineProxyMode = if (proxyModeRaw == null) {
+                defaults.onlineProxyMode
+            } else {
+                val str = proxyModeRaw as? String
+                    ?: throw IllegalArgumentException("'onlineProxyMode' alanı metin olmalıdır")
+                OnlineProxyMode.fromStorageKey(str)
+            }
+
+            val proxyHostRaw = parsed["customProxyHost"]
+            val customProxyHost = if (proxyHostRaw == null) {
+                defaults.customProxyHost
+            } else {
+                val str = (proxyHostRaw as? String)?.trim()
+                    ?: throw IllegalArgumentException("'customProxyHost' alanı metin olmalıdır")
+                if (ProxyTunnel.isValidProxyHost(str)) str else defaults.customProxyHost
+            }
+
+            val proxyPortRaw = parsed["customProxyPort"]
+            val customProxyPort = if (proxyPortRaw == null) {
+                defaults.customProxyPort
+            } else {
+                val portLong = proxyPortRaw as? Long
+                    ?: throw IllegalArgumentException("'customProxyPort' alanı tam sayı olmalıdır")
+                val portInt = portLong.toInt()
+                if (portLong == portInt.toLong() && ProxyTunnel.isValidProxyPort(portInt)) {
+                    portInt
+                } else {
+                    defaults.customProxyPort
+                }
+            }
+
             FilterSettings(
                 blockAllOperators = boolField("blockAllOperators", defaults.blockAllOperators),
                 blockTvAndIsp = boolField("blockTvAndIsp", defaults.blockTvAndIsp),
@@ -317,6 +359,9 @@ object SettingsBackup {
                 useNoSorgulama = boolField("useNoSorgulama", defaults.useNoSorgulama),
                 useKiminTelefonu = boolField("useKiminTelefonu", defaults.useKiminTelefonu),
                 useSikayetvar = boolField("useSikayetvar", defaults.useSikayetvar),
+                onlineProxyMode = onlineProxyMode,
+                customProxyHost = customProxyHost,
+                customProxyPort = customProxyPort,
                 customRegexList = customRegex,
                 whitelist = whitelist
             )
