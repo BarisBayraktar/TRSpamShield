@@ -26,7 +26,10 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 
 ### Orbot (Tor) Olmadan Ne Olur?
 - **Orbot kurulu veya çalışır durumda değilse IP'niz korumasız kalmaz:** Çevrimiçi yedek sorgu açık olsa dahi TRSpamShield'de doğrudan internet bağlantısı yolu yoktur. Uygulama yalnızca cihaz içi yerel `127.0.0.1:9050` portunu dener, bağlantı reddedilince (`ECONNREFUSED`) işlemi sonlandırır; **dışarı tek bir paket, IP adresi, DNS sorgusu veya telefon numarası çıkmaz**. Yerel engelleme kuralları normal çalışmaya devam eder ve bilinmeyen çağrılar çalar.
-- **Orbot ile kullanmak için:** **Orbot** uygulamasını (F-Droid / Guardian Project / Obtainium) kurup Tor bağlantısını başlatın ve Orbot ayarlarında **Tor SOCKS** portunun `9050` olduğundan emin olun *(bazı yeni sürümlerde varsayılan `auto` olabildiğinden `9050` olarak sabitleyin veya Orbot'un verdiği portu "Gelişmiş: Özel SOCKS5h Proxy" alanına girin)*.
+- **Orbot ile kullanmak için (VPN çakışması olmadan):** **Orbot** uygulamasını (F-Droid / Guardian Project / Obtainium) kurun ve şu iki ayarı yapın:
+  1. **Orbot Settings → General → Power User Mode** seçeneğini açın *(bu sayede Orbot Android'in VPN yuvasını almaz; **BlockAds**, **Blokada** gibi yerel VPN tabanlı reklam engelleyicilerle aynı anda sorunsuz çalışır)*.
+  2. **Orbot Settings → Debug** (veya *Connectivity*) altında **Tor SOCKS** portunu **`9050`** yapın *(varsayılan `auto` gelirse `9050` olarak sabitleyin veya Orbot'un `More` sekmesinde gösterdiği portu "Gelişmiş: Özel SOCKS5h Proxy" alanına girin)*.
+  3. Ana sekmeden **Start / Bağlan** deyin; reklam engelleyiciniz Tor bağlantısını engellerse **Orbot**'u hariç tutulan (*Bypass / Split-Routing*) uygulamalara ekleyin.
 - **GrapheneOS / CalyxOS / LineageOS notu:** Bu sistemlerde **Ağ (Network)** izni uygulama bazında kapatılabilir. Çevrimiçi sorguyu kullanmayacaksanız Ağ iznini kapalı tutabilirsiniz; Orbot ile kullanırken `EPERM` hatası görürseniz *Uygulama Bilgileri → İzinler → Ağ* iznini açın.
 
 ## APK İmza Doğrulama

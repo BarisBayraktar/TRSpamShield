@@ -26,7 +26,10 @@ A privacy-focused, local-first Android call-screening app that blocks Turkish GS
 
 ### What Happens Without Orbot (Tor)?
 - **Your IP is never exposed if Orbot is not installed or not running:** Even if Online Fallback Lookup is enabled, TRSpamShield contains **no direct (unproxied) internet code path**. It only attempts to connect to local loopback `127.0.0.1:9050`, immediately stops on `ECONNREFUSED`, and sends **zero external packets, no IP address, no DNS queries, and no phone numbers** off the device. All local blocking rules continue working normally and unknown calls ring normally (*fail-open* on the call).
-- **To use Online Fallback with Orbot:** Install **Orbot** (via F-Droid / Guardian Project / Obtainium), start Tor, and ensure **Tor SOCKS Port** in Orbot Settings is set to `9050` *(some newer Orbot versions default to `auto`; set it to `9050` or enter Orbot's active port under "Advanced: Custom SOCKS5h Proxy")*.
+- **To use Online Fallback with Orbot (without VPN conflicts):** Install **Orbot** (via F-Droid / Guardian Project / Obtainium) and configure two settings:
+  1. Enable **Orbot Settings → General → Power User Mode** *(runs Tor as a local SOCKS5 proxy without taking Android's VPN slot, so it works alongside local VPN adblockers such as **BlockAds** or **Blokada**)*.
+  2. Under **Orbot Settings → Debug** (or *Connectivity*), set **Tor SOCKS** to **`9050`** *(newer Orbot versions may default to `auto`; pin it to `9050` or enter the port shown on Orbot's `More` tab under "Advanced: Custom SOCKS5h Proxy")*.
+  3. Tap **Start** on Orbot's main tab; if your adblocker interferes with Tor bootstrap, add **Orbot** to its app bypass / split-routing list.
 - **GrapheneOS / CalyxOS / LineageOS note:** If your OS supports toggling per-app **Network** permission, you can keep Network permission revoked for OS-enforced offline mode. If you want to use Orbot and see `socket failed: EPERM`, enable *App Info → Permissions → Network* so TRSpamShield can reach local `127.0.0.1:9050`.
 
 ## APK Signature Verification
