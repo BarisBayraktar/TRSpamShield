@@ -24,6 +24,11 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 - **Yerel Öncelikli İşleme & Cihaz İçi Veri Ayrımı:** Bulut yedekleme (`allowBackup="false"`) tamamen devre dışıdır. Son 100 engelleme kaydı (`tr_istenmeyen_shield_logs`), cihaz bazlı 256-bit tuzlanmış SHA-256 anahtarlı yerel sorgu önbelleği (`tr_istenmeyen_shield_cache` — düz metin numara saklamaz) ve Keystore kasası (`tr_istenmeyen_shield_vault`) cihazdan cihaza aktarımın dahi dışındadır. Yalnızca ayar dosyası (`tr_istenmeyen_shield_prefs.xml`, kullanıcının eklediği beyaz liste ve özel regex kuralları dahil) Android cihazdan cihaza aktarım için uygundur. 30 haneli kurtarma kodu görüntülenirken `FLAG_SECURE` uygulanır ve panoya kopyalanan kod 60 sn sonra otomatik olarak temizlenir.
 - **Minimum İzinler:** Yalnızca isteğe bağlı `READ_CONTACTS` (rehber koruması, Sadece Rehber Modu ve çevrimiçi sorguda rehber sızıntısını önlemek için), kurulum zamanlı `INTERNET` (yalnızca isteğe bağlı çevrimiçi yedek sorgu açıldığında kullanılır) ve Android `ROLE_CALL_SCREENING` rolü kullanılır.
 
+### Orbot (Tor) Olmadan Ne Olur?
+- **Orbot kurulu veya çalışır durumda değilse IP'niz korumasız kalmaz:** Çevrimiçi yedek sorgu açık olsa dahi TRSpamShield'de doğrudan internet bağlantısı yolu yoktur. Uygulama yalnızca cihaz içi yerel `127.0.0.1:9050` portunu dener, bağlantı reddedilince (`ECONNREFUSED`) işlemi sonlandırır; **dışarı tek bir paket, IP adresi, DNS sorgusu veya telefon numarası çıkmaz**. Yerel engelleme kuralları normal çalışmaya devam eder ve bilinmeyen çağrılar çalar.
+- **Orbot ile kullanmak için:** **Orbot** uygulamasını (F-Droid / Guardian Project / Obtainium) kurup Tor bağlantısını başlatın ve Orbot ayarlarında **Tor SOCKS** portunun `9050` olduğundan emin olun *(bazı yeni sürümlerde varsayılan `auto` olabildiğinden `9050` olarak sabitleyin veya Orbot'un verdiği portu "Gelişmiş: Özel SOCKS5h Proxy" alanına girin)*.
+- **GrapheneOS / CalyxOS / LineageOS notu:** Bu sistemlerde **Ağ (Network)** izni uygulama bazında kapatılabilir. Çevrimiçi sorguyu kullanmayacaksanız Ağ iznini kapalı tutabilirsiniz; Orbot ile kullanırken `EPERM` hatası görürseniz *Uygulama Bilgileri → İzinler → Ağ* iznini açın.
+
 ## APK İmza Doğrulama
 Resmi CodeFloe sürümleri aşağıdaki sabit sertifika (RSA-4096, `CN=TRistenmeyenShield, O=BarisBayraktar, C=TR`) ile imzalanır:
 
