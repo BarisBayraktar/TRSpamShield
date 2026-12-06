@@ -23,6 +23,17 @@ A privacy-focused, local-first Android call-screening app that blocks Turkish GS
 - **Local-First Processing & Storage Scope:** Cloud backup (`allowBackup="false"`) is disabled. The last 100 blocked-call entries (`tr_spam_shield_logs`), the local lookup cache (`tr_spam_shield_cache`, keyed by per-device 256-bit salted SHA-256 hashes — no plaintext caller numbers stored), and the Keystore vault (`tr_spam_shield_vault`) are excluded even from Android device-to-device transfers. Only settings (`tr_spam_shield_prefs.xml`, which includes user-added whitelist entries and custom regex rules) are eligible for local device-to-device transfer. `FLAG_SECURE` protects the 30-digit recovery passphrase from screenshots/recordings while displayed, and copied recovery codes are automatically cleared from the clipboard after 60 seconds.
 - **Minimal Permissions:** Uses optional `READ_CONTACTS` (for contacts protection, Contacts-Only Mode, and ensuring contacts are never sent to online lookup providers), install-time `INTERNET` (used only when opt-in Online Fallback Lookup is enabled), and Android's `ROLE_CALL_SCREENING` role.
 
+## APK Signature Verification
+Official CodeFloe releases are signed with the following persistent signing certificate (RSA-4096, `CN=TRSpamShield, O=BarisBayraktar, C=TR`):
+
+- **Signing Certificate SHA-256 Fingerprint:**
+  `27:1D:B2:0C:2A:BD:39:8C:06:C5:CF:E7:0B:B0:24:5F:8E:41:50:DA:7E:B5:B4:EA:A9:E0:C2:E9:D8:9C:86:19`
+
+To verify a downloaded APK locally:
+```bash
+apksigner verify --print-certs app-release.apk
+```
+
 ## Requirements
 - **Android:** 10 (API 29) or higher
 - **Build Environment:** JDK 17, Gradle 8.7+, Android SDK 35

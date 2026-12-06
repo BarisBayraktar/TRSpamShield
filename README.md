@@ -23,6 +23,17 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 - **Yerel Öncelikli İşleme & Cihaz İçi Veri Ayrımı:** Bulut yedekleme (`allowBackup="false"`) tamamen kapalıdır. Son 100 engelleme kaydı (`tr_spam_shield_logs`), cihaz bazlı 256-bit tuzlanmış SHA-256 anahtarlı yerel sorgu önbelleği (`tr_spam_shield_cache` — düz metin numara saklamaz) ve Keystore kasası (`tr_spam_shield_vault`) cihazdan cihaza aktarımın dahi dışındadır. Yalnızca ayar dosyası (`tr_spam_shield_prefs.xml`, kullanıcının eklediği beyaz liste ve özel regex kuralları dahil) Android cihazdan cihaza aktarıma uygundur. 30 haneli kurtarma kodu görüntülenirken `FLAG_SECURE` uygulanır ve panoya kopyalanan kod 60 sn sonra otomatik temizlenir.
 - **Minimum İzinler:** Yalnızca isteğe bağlı `READ_CONTACTS` (rehber koruması, Sadece Rehber Modu ve çevrimiçi sorguda rehber sızıntısını önlemek için), kurulum zamanlı `INTERNET` (yalnızca isteğe bağlı çevrimiçi yedek sorgu açıldığında kullanılır) ve Android `ROLE_CALL_SCREENING` rolü kullanılır.
 
+## APK İmza Doğrulama
+Resmi CodeFloe sürümleri aşağıdaki sabit sertifika (RSA-4096, `CN=TRSpamShield, O=BarisBayraktar, C=TR`) ile imzalanır:
+
+- **Sertifika SHA-256 Parmak İzi:**
+  `27:1D:B2:0C:2A:BD:39:8C:06:C5:CF:E7:0B:B0:24:5F:8E:41:50:DA:7E:B5:B4:EA:A9:E0:C2:E9:D8:9C:86:19`
+
+İndirdiğiniz APK'nın imzasını doğrulamak için:
+```bash
+apksigner verify --print-certs app-release.apk
+```
+
 ## Gereksinimler
 - **Android:** 10 (API 29) ve üzeri
 - **Derleme Ortamı:** JDK 17, Gradle 8.7+, Android SDK 35
