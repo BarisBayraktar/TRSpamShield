@@ -3,9 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <!-- Kurulum zamanlı izin: Yalnızca kullanıcı "Çevrimiçi Yedek Sorgu"yu açıkça açtığında,
+    <!-- Kurulum zamanlı izin: Yalnızca kullanıcı "Çevrimiçi Yedek Sorgu"yu açıkça onaylayıp açtığında,
          READ_CONTACTS izni mevcutken ve yalnızca rehber/yerel kurallarda eşleşmeyen bilinmeyen
-         TR numaraları için HTTPS üzerinden kullanılır. -->
+         TR numaraları için fail-closed Tor/SOCKS5h tüneli üzerinden HTTPS ile kullanılır. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

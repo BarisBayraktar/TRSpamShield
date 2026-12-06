@@ -167,7 +167,7 @@ class OnlineSpamLookupTest {
     }
 
     @Test
-    fun lookup_earlyExitsOnSpamAndFailsOpenOnTimeout() {
+    fun lookup_queriesSequentiallyStopsOnFirstSpamAndFailsOpenOnTimeout() {
         val settings = FilterSettings(
             onlineLookupEnabled = true,
             useNoSorgulama = true,
@@ -175,39 +175,57 @@ class OnlineSpamLookupTest {
             useSikayetvar = true
         )
 
-        // Bir kaynak hızlıca spam döndürürse yavaş kaynağı beklemeden erken çıkmalıdır
-        val startNanos = System.nanoTime()
-        val earlySpam = OnlineSpamLookup.lookup(
+        // Veri minimizasyonu: 1. sağlayıcı (NoSorgulama) spam döndürdüğünde 2. ve 3. sağlayıcıya istek gitmemelidir
+        val queriedUrls = ArrayList<String>()
+        val spamResult = OnlineSpamLookup.lookup(
             rawNumber = "02129950645",
             settings = settings,
             totalTimeoutMs = 2_000L,
-            earlyExitOnSpam = true
+            stopOnSpam = true
         ) { url, _ ->
-            if (url.contains("nosorgulama.com")) {
-                HttpResponseData(
-                    200,
-                    null,
-                    """<div id="infoTel" class="phone-general-info layout negative"></div><input type="hidden" value="4" id="hcountyorum" />"""
-                )
+            queriedUrls.add(url)
+            HttpResponseData(
+                200,
+                null,
+                """<div id="infoTel" class="phone-general-info layout negative"></div><input type="hidden" value="4" id="hcountyorum" />"""
+            )
+        }
+        assertTrue(spamResult.isSpam)
+        assertTrue(spamResult.hasConclusiveSource)
+        assertEquals(1, queriedUrls.size)
+        assertTrue(queriedUrls[0].contains("nosorgulama.com"))
+
+        // İlk sağlayıcı temiz/yok dönerse sabit sırayla (NoSorgulama -> KiminTelefonu -> Şikayetvar) ilerlemelidir
+        val orderUrls = ArrayList<String>()
+        val cleanAll = OnlineSpamLookup.lookup(
+            rawNumber = "05331234567",
+            settings = settings,
+            totalTimeoutMs = 2_000L,
+            stopOnSpam = true
+        ) { url, _ ->
+            orderUrls.add(url)
+            if (url.contains("sikayetvar.com")) {
+                HttpResponseData(308, "/sikayetler?k=05331234567", "")
             } else {
-                Thread.sleep(1_500L)
-                HttpResponseData(200, null, "<html></html>")
+                HttpResponseData(200, null, "<html><input type='hidden' value='0' id='hcountyorum' /></html>")
             }
         }
-        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
-        assertTrue(earlySpam.isSpam)
-        assertTrue(earlySpam.hasConclusiveSource)
-        assertTrue("Erken çıkış bekleniyordu, geçen süre: ${elapsedMs}ms", elapsedMs < 1_200L)
+        assertFalse(cleanAll.isSpam)
+        assertTrue(cleanAll.hasConclusiveSource)
+        assertEquals(3, orderUrls.size)
+        assertTrue(orderUrls[0].contains("nosorgulama.com"))
+        assertTrue(orderUrls[1].contains("kimintelefonu.com"))
+        assertTrue(orderUrls[2].contains("sikayetvar.com"))
 
-        // Tüm kaynaklar zaman aşımına uğrarsa çağrıya izin verilmeli (fail-open) ve temiz önbelleğe yazılmamalıdır
+        // Zaman aşımı bütçesi dolduğunda fail-open izin verilmeli ve temiz önbelleğe yazılmamalıdır
         val timedOut = OnlineSpamLookup.lookup(
             rawNumber = "05331234567",
             settings = settings,
             totalTimeoutMs = 200L,
-            earlyExitOnSpam = true
+            stopOnSpam = true
         ) { _, _ ->
-            Thread.sleep(1_000L)
-            HttpResponseData(200, null, "<html></html>")
+            Thread.sleep(250L)
+            throw RuntimeException("simulated timeout")
         }
         assertFalse(timedOut.isSpam)
         assertFalse(timedOut.hasConclusiveSource)

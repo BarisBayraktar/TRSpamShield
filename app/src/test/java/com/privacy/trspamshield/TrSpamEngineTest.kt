@@ -108,7 +108,7 @@ class TrSpamEngineTest {
     }
 
     @Test
-    fun resolveEffectiveSettings_disablesContactsOnlyAndOnlineLookupWithoutContactsPermission() {
+    fun onlineLookupMustNeverRunWhenContactsPermissionIsUnavailable() {
         val raw = FilterSettings(contactsOnlyMode = true, onlineLookupEnabled = true)
 
         val withoutPerm = TrSpamEngine.resolveEffectiveSettings(raw, hasContactsPermission = false)

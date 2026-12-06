@@ -6,12 +6,12 @@ import java.io.EOFException
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.security.SecureRandom
 import java.util.Locale
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
@@ -20,20 +20,15 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 enum class OnlineProxyMode(val storageKey: String, val displayName: String) {
-    DIRECT("direct", "Doğrudan (Proxy Yok)"),
     ORBOT_SOCKS5("orbot_socks5", "Orbot / Tor (SOCKS5h :9050)"),
-    ORBOT_HTTP("orbot_http", "Orbot / Tor (HTTP :8118)"),
-    CUSTOM_SOCKS5("custom_socks5", "Özel SOCKS5h Proxy"),
-    CUSTOM_HTTP("custom_http", "Özel HTTP CONNECT Proxy");
+    CUSTOM_SOCKS5("custom_socks5", "Özel SOCKS5h Proxy (Gelişmiş)");
 
-    val isProxied: Boolean
-        get() = this != DIRECT
-
-    val isSocks5: Boolean
-        get() = this == ORBOT_SOCKS5 || this == CUSTOM_SOCKS5
+    val requiresIsolationAuth: Boolean
+        get() = this == ORBOT_SOCKS5
 
     companion object {
         fun fromStorageKey(key: String?): OnlineProxyMode {
+            // Eski direct / http proxy değerleri dahil bilinmeyen tüm değerler güvenle Orbot SOCKS5h'ye döner
             return values().firstOrNull { it.storageKey == key } ?: ORBOT_SOCKS5
         }
     }
@@ -46,22 +41,29 @@ data class ProxyEndpoint(
 )
 
 /**
- * Sıfır bağımlılıklı, DNS sızıntısız SOCKS5h (RFC 1928 ATYP=0x03) ve HTTP CONNECT (RFC 9110)
- * TLS tünel istemcisi.
+ * Sıfır bağımlılıklı, yalnızca SOCKS5h (RFC 1928 ATYP=0x03) üzerinden çalışan
+ * DNS sızıntısız TLS tünel istemcisi.
  *
- * - Hedef alan adı yerel DNS'e sorulmaz; doğrudan proxy'ye (örn. Orbot/Tor) iletilir.
- * - Proxy erişilemezse doğrudan bağlantıya ASLA düşmez (fail-closed) — gerçek IP sızmaz.
- * - TLS el sıkışması sistem CA'ları + SNI + HostnameVerifier ile doğrulanır.
+ * - Doğrudan (proxy'siz) internet bağlantısı yolu bulunmaz; tüm otomatik çevrimiçi sorgular
+ *   yalnızca SOCKS5h tüneli üzerinden gider (fail-closed).
+ * - Hedef alan adı yerel DNS'e sorulmaz; doğrudan SOCKS5h ATYP=0x03 ile proxy'ye iletilir.
+ * - `ORBOT_SOCKS5` modunda RFC 1929 kullanıcı adı/parola izolasyonu (`<torS0X>0` + taze
+ *   rastgele 128-bit belirteç) ZORUNLUDUR; sunucu `0x00` (NO AUTH) dönerse bağlantı reddedilir.
+ * - Her sorgu sonrası TLS oturumu yeniden kullanımı önlemek için geçersiz kılınır.
  */
 object ProxyTunnel {
     const val ORBOT_HOST = "127.0.0.1"
     const val ORBOT_SOCKS5_PORT = 9050
-    const val ORBOT_HTTP_PORT = 8118
     const val MAX_PROXY_HOST_LENGTH = 253
+
+    // Tor SOCKS uzantıları belirtimi: izolasyon parametresi için standart ön ek
+    internal const val TOR_ISOLATION_USERNAME = "<torS0X>0"
+
+    // Uygulama adı, sürüm, cihaz modeli veya sahte tarayıcı kimliği içermeyen minimal User-Agent
+    internal const val CANONICAL_USER_AGENT = "Mozilla/5.0 (compatible)"
 
     private const val MAX_HEADER_BYTES = 16 * 1024
     private const val MAX_HEADER_LINES = 64
-    private const val MAX_TUNNEL_HANDSHAKE_BYTES = 8 * 1024
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
     private val secureRandom = SecureRandom()
 
@@ -71,6 +73,19 @@ object ProxyTunnel {
     private val IPV6_REGEX = Regex("^[0-9a-fA-F:]{2,39}$")
     private val HOSTNAME_REGEX = Regex(
         "^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+    )
+
+    private val FORBIDDEN_REQUEST_HEADERS = setOf(
+        "cookie",
+        "set-cookie",
+        "referer",
+        "origin",
+        "accept-language",
+        "dnt",
+        "x-requested-with",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform"
     )
 
     fun isValidProxyHost(host: String): Boolean {
@@ -90,32 +105,26 @@ object ProxyTunnel {
 
     fun resolveEndpoint(settings: FilterSettings): ProxyEndpoint? {
         return when (settings.onlineProxyMode) {
-            OnlineProxyMode.DIRECT -> null
             OnlineProxyMode.ORBOT_SOCKS5 -> ProxyEndpoint(
                 mode = OnlineProxyMode.ORBOT_SOCKS5,
                 host = ORBOT_HOST,
                 port = ORBOT_SOCKS5_PORT
             )
-            OnlineProxyMode.ORBOT_HTTP -> ProxyEndpoint(
-                mode = OnlineProxyMode.ORBOT_HTTP,
-                host = ORBOT_HOST,
-                port = ORBOT_HTTP_PORT
-            )
-            OnlineProxyMode.CUSTOM_SOCKS5,
-            OnlineProxyMode.CUSTOM_HTTP -> {
+            OnlineProxyMode.CUSTOM_SOCKS5 -> {
                 val host = settings.customProxyHost.trim()
                 val port = settings.customProxyPort
                 if (!isValidProxyHost(host) || !isValidProxyPort(port)) {
                     null
                 } else {
-                    ProxyEndpoint(settings.onlineProxyMode, host, port)
+                    ProxyEndpoint(OnlineProxyMode.CUSTOM_SOCKS5, host, port)
                 }
             }
         }
     }
 
     /**
-     * Yapılandırılan yerel/özel proxy'ye ulaşılıp ulaşılamadığını telefon numarası göndermeden test eder.
+     * Yapılandırılan SOCKS5h proxy'ye ulaşılıp ulaşılamadığını ve Orbot modunda RFC 1929
+     * izolasyon kimlik doğrulamasının kabul edildiğini telefon numarası göndermeden test eder.
      */
     fun testProxyReachability(
         endpoint: ProxyEndpoint,
@@ -127,32 +136,64 @@ object ProxyTunnel {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(endpoint.host, endpoint.port), timeoutMs)
                 socket.soTimeout = timeoutMs
-                if (endpoint.mode.isSocks5) {
-                    val out = socket.getOutputStream()
-                    val inp = socket.getInputStream()
-                    negotiateSocks5Auth(inp, out, isolateStream = true)
-                    "SOCKS5h proxy hazır — Tor devre izolasyonu destekli (${endpoint.host}:${endpoint.port})"
+                negotiateSocks5Auth(
+                    inp = socket.getInputStream(),
+                    out = socket.getOutputStream(),
+                    requireIsolationAuth = endpoint.mode.requiresIsolationAuth
+                )
+                if (endpoint.mode.requiresIsolationAuth) {
+                    "Orbot / Tor SOCKS5h hazır — RFC 1929 izolasyonu doğrulandı (${endpoint.host}:${endpoint.port})"
                 } else {
-                    "HTTP CONNECT proxy erişilebilir (${endpoint.host}:${endpoint.port})"
+                    "Özel SOCKS5h proxy hazır (${endpoint.host}:${endpoint.port})"
                 }
             }
         }
     }
 
-    fun httpsGetViaProxy(
+    internal fun buildCanonicalRequestHeaders(targetHost: String): List<Pair<String, String>> {
+        val headers = listOf(
+            "Host" to targetHost,
+            "User-Agent" to CANONICAL_USER_AGENT,
+            "Accept" to "text/html",
+            "Accept-Encoding" to "gzip",
+            "Connection" to "close"
+        )
+        require(headers.none { it.first.lowercase(Locale.ROOT) in FORBIDDEN_REQUEST_HEADERS }) {
+            "Yasaklı HTTP isteği başlığı tespit edildi"
+        }
+        return headers
+    }
+
+    internal fun formatHttp11GetRequest(pathAndQuery: String, targetHost: String): String {
+        require(!pathAndQuery.any { it == '\r' || it == '\n' || it.code < 0x20 }) {
+            "Geçersiz istek yolu"
+        }
+        require(!targetHost.any { it == '\r' || it == '\n' || it.code < 0x20 }) {
+            "Geçersiz hedef alan adı"
+        }
+        val headers = buildCanonicalRequestHeaders(targetHost)
+        return buildString {
+            append("GET ").append(pathAndQuery).append(" HTTP/1.1\r\n")
+            for ((name, value) in headers) {
+                append(name).append(": ").append(value).append("\r\n")
+            }
+            append("\r\n")
+        }
+    }
+
+    fun httpsGetViaSocks5h(
         urlString: String,
         endpoint: ProxyEndpoint,
-        userAgent: String,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         maxCompressedBytes: Int,
         maxResponseBytes: Int,
-        activeClosers: CopyOnWriteArrayList<() -> Unit>,
         sslSocketFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
     ): HttpResponseData {
         require(OnlineSpamLookup.isAllowedHttpUrl(urlString)) { "İzin verilmeyen sorgu adresi" }
         require(isValidProxyHost(endpoint.host)) { "Geçersiz proxy adresi" }
         require(isValidProxyPort(endpoint.port)) { "Geçersiz proxy portu" }
+        require(connectTimeoutMs > 0 && readTimeoutMs > 0) { "Geçersiz zaman aşımı" }
 
         val uri = URI(urlString)
         val targetHost = uri.host?.lowercase(Locale.ROOT)
@@ -161,31 +202,24 @@ object ProxyTunnel {
         val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
         val rawQuery = uri.rawQuery
         val pathAndQuery = if (rawQuery.isNullOrEmpty()) rawPath else "$rawPath?$rawQuery"
-        require(!pathAndQuery.any { it == '\r' || it == '\n' || it.code < 0x20 }) {
-            "Geçersiz istek yolu"
-        }
+        val requestText = formatHttp11GetRequest(pathAndQuery, targetHost)
 
         val rawSocket = Socket()
         var sslSocket: SSLSocket? = null
-        val closer: () -> Unit = {
-            runCatching { sslSocket?.session?.invalidate() }
-            runCatching { sslSocket?.close() }
-            runCatching { rawSocket.close() }
-        }
-        activeClosers.add(closer)
 
         return try {
-            // Yalnızca proxy adresine bağlan; hedef alan adı yerel DNS'e ASLA sorulmaz
+            // Yalnızca yerel/yapılandırılmış proxy adresine bağlan; hedef alan adı yerel DNS'e ASLA sorulmaz
             rawSocket.connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)
             rawSocket.soTimeout = readTimeoutMs
 
-            if (endpoint.mode.isSocks5) {
-                performSocks5hHandshake(rawSocket, targetHost, targetPort)
-            } else {
-                performHttpConnectHandshake(rawSocket, targetHost, targetPort)
-            }
+            performSocks5hHandshake(
+                socket = rawSocket,
+                targetHost = targetHost,
+                targetPort = targetPort,
+                requireIsolationAuth = endpoint.mode.requiresIsolationAuth
+            )
 
-            // Tünel üzerinden TLS başlat ve SNI + sertifika ana bilgisayar adını doğrula
+            // Tünel üzerinden TLS başlat ve SNI + sistem CA + HostnameVerifier ile doğrula
             val upgraded = sslSocketFactory.createSocket(rawSocket, targetHost, targetPort, true) as SSLSocket
             sslSocket = upgraded
             upgraded.soTimeout = readTimeoutMs
@@ -200,20 +234,11 @@ object ProxyTunnel {
             if (!hostnameVerified) {
                 throw SSLPeerUnverifiedException("TLS sertifika ana bilgisayar adı doğrulanamadı: $targetHost")
             }
-            // TLS oturum devam ettirme (Session Ticket/ID) ile çağrılar arası korelasyonu önle
+            // TLS oturumunun yeniden kullanılmasını önlemek için oturumu geçersiz kıl
             runCatching { upgraded.session.invalidate() }
 
-            val request = buildString {
-                append("GET ").append(pathAndQuery).append(" HTTP/1.1\r\n")
-                append("Host: ").append(targetHost).append("\r\n")
-                append("User-Agent: ").append(userAgent).append("\r\n")
-                append("Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.8\r\n")
-                append("Accept-Language: tr-TR,tr;q=0.9\r\n")
-                append("Accept-Encoding: gzip\r\n")
-                append("Connection: close\r\n\r\n")
-            }
             val out = upgraded.outputStream
-            out.write(request.toByteArray(Charsets.US_ASCII))
+            out.write(requestText.toByteArray(Charsets.US_ASCII))
             out.flush()
 
             readHttpResponse(
@@ -222,8 +247,9 @@ object ProxyTunnel {
                 maxResponseBytes = maxResponseBytes
             )
         } finally {
-            activeClosers.remove(closer)
-            closer()
+            runCatching { sslSocket?.session?.invalidate() }
+            runCatching { sslSocket?.close() }
+            runCatching { rawSocket.close() }
         }
     }
 
@@ -231,22 +257,22 @@ object ProxyTunnel {
         socket: Socket,
         targetHost: String,
         targetPort: Int,
-        isolateStream: Boolean = true
+        requireIsolationAuth: Boolean = true
     ) {
         val hostBytes = targetHost.toByteArray(Charsets.US_ASCII)
         require(hostBytes.size in 1..255) { "Geçersiz hedef alan adı uzunluğu" }
         val out = socket.getOutputStream()
         val inp = socket.getInputStream()
 
-        // 1. Greeting + isteğe bağlı RFC 1929 geçici rastgele kimlik (Tor IsolateSOCKSAuth devre izolasyonu)
-        negotiateSocks5Auth(inp, out, isolateStream)
+        // 1. RFC 1929 Tor akış/devre izolasyonu (ORBOT_SOCKS5 modunda ZORUNLU, NO AUTH kabul edilmez)
+        negotiateSocks5Auth(inp, out, requireIsolationAuth)
 
-        // 2. CONNECT request with ATYP=0x03 (DOMAINNAME -> proxy resolves DNS remotely)
+        // 2. CONNECT isteği: ATYP=0x03 (DOMAINNAME -> hedef DNS yalnızca proxy/Tor tarafından çözülür)
         val req = ByteArray(4 + 1 + hostBytes.size + 2)
         req[0] = 0x05
         req[1] = 0x01 // CONNECT
         req[2] = 0x00 // RSV
-        req[3] = 0x03 // ATYP = DOMAINNAME (zero local DNS leak)
+        req[3] = 0x03 // ATYP = DOMAINNAME (yerel DNS sızıntısı yok)
         req[4] = hostBytes.size.toByte()
         System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
         req[5 + hostBytes.size] = ((targetPort ushr 8) and 0xFF).toByte()
@@ -254,35 +280,35 @@ object ProxyTunnel {
         out.write(req)
         out.flush()
 
-        // 3. Reply: VER, REP, RSV, ATYP, BND.ADDR, BND.PORT
+        // 3. Yanıt: VER, REP, RSV, ATYP, BND.ADDR, BND.PORT
         val replyHeader = ByteArray(4)
         readFully(inp, replyHeader)
         if (replyHeader[0] != 0x05.toByte() || replyHeader[1] != 0x00.toByte()) {
             throw IOException("SOCKS5h bağlantı hatası: kod=${replyHeader[1].toInt() and 0xFF}")
         }
         when (replyHeader[3].toInt() and 0xFF) {
-            0x01 -> readFully(inp, ByteArray(4 + 2)) // IPv4 + port
+            0x01 -> readFully(inp, ByteArray(4 + 2))
             0x03 -> {
                 val len = inp.read()
                 if (len < 0) throw EOFException("SOCKS5h yanıtı eksik")
                 readFully(inp, ByteArray(len + 2))
             }
-            0x04 -> readFully(inp, ByteArray(16 + 2)) // IPv6 + port
+            0x04 -> readFully(inp, ByteArray(16 + 2))
             else -> throw IOException("Bilinmeyen SOCKS5 ATYP")
         }
     }
 
     private fun negotiateSocks5Auth(
         inp: InputStream,
-        out: java.io.OutputStream,
-        isolateStream: Boolean
+        out: OutputStream,
+        requireIsolationAuth: Boolean
     ) {
-        if (isolateStream) {
-            // Önce RFC 1929 (0x02: Tor IsolateSOCKSAuth için her sorguda ayrı devre/çıkış IP'si),
-            // desteklemeyen özel proxy'ler için yedek olarak No-Auth (0x00) öner
-            out.write(byteArrayOf(0x05, 0x02, 0x02, 0x00))
+        if (requireIsolationAuth) {
+            // Orbot / Tor modu: YALNIZCA RFC 1929 (0x02) sunulur; 0x00 NO AUTH reddedilir
+            out.write(byteArrayOf(0x05, 0x01, 0x02))
         } else {
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
+            // Özel SOCKS5h uyumluluk modu: önce 0x02, desteklenmiyorsa 0x00
+            out.write(byteArrayOf(0x05, 0x02, 0x02, 0x00))
         }
         out.flush()
 
@@ -291,16 +317,18 @@ object ProxyTunnel {
         if (methodResp[0] != 0x05.toByte()) {
             throw IOException("Geçersiz SOCKS5 sürümü")
         }
-        when (methodResp[1].toInt() and 0xFF) {
+        val chosenMethod = methodResp[1].toInt() and 0xFF
+        if (requireIsolationAuth && chosenMethod != 0x02) {
+            throw IOException("Tor SOCKS5 uç noktası RFC 1929 izolasyon kimlik doğrulamasını kabul etmedi")
+        }
+
+        when (chosenMethod) {
             0x00 -> return
             0x02 -> {
-                if (!isolateStream) {
-                    throw IOException("SOCKS5 kimlik doğrulama beklenmiyordu")
-                }
-                val user = randomHexToken(8).toByteArray(Charsets.US_ASCII)
-                val pass = randomHexToken(8).toByteArray(Charsets.US_ASCII)
+                val user = TOR_ISOLATION_USERNAME.toByteArray(Charsets.US_ASCII)
+                val pass = generateFreshIsolationToken().toByteArray(Charsets.US_ASCII)
                 val authReq = ByteArray(3 + user.size + pass.size)
-                authReq[0] = 0x01 // RFC 1929 version
+                authReq[0] = 0x01 // RFC 1929 subnegotiation version
                 authReq[1] = user.size.toByte()
                 System.arraycopy(user, 0, authReq, 2, user.size)
                 authReq[2 + user.size] = pass.size.toByte()
@@ -311,41 +339,23 @@ object ProxyTunnel {
                 val authResp = ByteArray(2)
                 readFully(inp, authResp)
                 if (authResp[0] != 0x01.toByte() || authResp[1] != 0x00.toByte()) {
-                    throw IOException("SOCKS5 RFC 1929 devre izolasyonu reddedildi")
+                    throw IOException("SOCKS5 RFC 1929 izolasyon kimlik doğrulaması reddedildi")
                 }
             }
-            else -> throw IOException("SOCKS5 kimlik doğrulama yöntemi desteklenmiyor")
+            else -> throw IOException("SOCKS5 kimlik doğrulama yöntemi desteklenmiyor: $chosenMethod")
         }
     }
 
-    private fun randomHexToken(byteCount: Int): String {
-        val raw = ByteArray(byteCount)
+    internal fun generateFreshIsolationToken(): String {
+        val raw = ByteArray(16) // 128-bit taze rastgele belirteç (numara/zaman/cihazdan bağımsız)
         secureRandom.nextBytes(raw)
-        val out = CharArray(byteCount * 2)
+        val out = CharArray(raw.size * 2)
         for (i in raw.indices) {
             val v = raw[i].toInt() and 0xFF
             out[i * 2] = HEX_CHARS[v ushr 4]
             out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
         }
         return String(out)
-    }
-
-    internal fun performHttpConnectHandshake(socket: Socket, targetHost: String, targetPort: Int) {
-        val out = socket.getOutputStream()
-        val inp = socket.getInputStream()
-        val connectReq = "CONNECT $targetHost:$targetPort HTTP/1.1\r\n" +
-            "Host: $targetHost:$targetPort\r\n" +
-            "Proxy-Connection: close\r\n\r\n"
-        out.write(connectReq.toByteArray(Charsets.US_ASCII))
-        out.flush()
-
-        val headerBytes = readUntilHeaderEnd(inp, MAX_TUNNEL_HANDSHAKE_BYTES)
-        val headerText = String(headerBytes, Charsets.ISO_8859_1)
-        val statusLine = headerText.lineSequence().firstOrNull().orEmpty()
-        val statusCode = parseStatusCode(statusLine)
-        if (statusCode != 200) {
-            throw IOException("HTTP CONNECT başarısız: $statusCode")
-        }
     }
 
     internal fun readHttpResponse(
@@ -370,6 +380,8 @@ object ProxyTunnel {
             val colon = line.indexOf(':')
             if (colon > 0) {
                 val name = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                // Set-Cookie dahil tüm çerez başlıklarını yok say
+                if (name == "set-cookie") continue
                 val value = line.substring(colon + 1).trim()
                 headers[name] = value
             }
@@ -377,6 +389,7 @@ object ProxyTunnel {
 
         val location = headers["location"]
         if (statusCode in 300..399) {
+            // Yönlendirmeler asla otomatik takip edilmez (host allowlist / Tor kaçışını önler)
             return HttpResponseData(statusCode = statusCode, locationHeader = location, body = "")
         }
 
@@ -409,7 +422,7 @@ object ProxyTunnel {
 
     private fun readUntilHeaderEnd(inp: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
-        var state = 0 // 1=\r, 2=\r\n, 3=\r\n\r, 4=\r\n\r\n
+        var state = 0
         while (out.size() < maxBytes) {
             val b = inp.read()
             if (b == -1) throw EOFException("HTTP başlığı tamamlanmadan bağlantı kapandı")
@@ -507,7 +520,6 @@ object ProxyTunnel {
             chunkRemaining -= n
             maxTotalBytes -= n
             if (chunkRemaining == 0) {
-                // Chunk sonundaki \r\n ayırıcısını tüket
                 consumeCrlf(source)
             }
             return n

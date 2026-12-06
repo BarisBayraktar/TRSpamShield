@@ -1,23 +1,8 @@
 package com.privacy.trspamshield
 
-import java.io.ByteArrayOutputStream
-import java.io.FilterInputStream
-import java.io.InputStream
 import java.net.URI
-import java.net.URL
 import java.util.Locale
-import java.util.concurrent.Callable
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutorCompletionService
-import java.util.concurrent.Future
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.SynchronousQueue
-import java.util.concurrent.ThreadFactory
-import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.zip.GZIPInputStream
-import javax.net.ssl.HttpsURLConnection
 
 enum class LookupSource(val displayName: String) {
     NOSORGULAMA("NoSorgulama"),
@@ -60,38 +45,28 @@ data class HttpResponseData(
 /**
  * İsteğe bağlı (opt-in) çevrimiçi spam sorgulama motoru.
  *
- * - Yalnızca kullanıcı açıkça etkinleştirdiğinde ve yerel kurallar/önbellek eşleşmediğinde çağrılır.
- * - Sadece izinli alan adlarına HTTPS bağlantısı açar, sıkıştırılmış ve açılmış yanıt boyutlarını
- *   sınırlar, zaman aşımında/erken çıkışta açık soketleri hemen kapatır ve Android'in 5 saniyelik
- *   CallScreeningService sınırının altında kalır (varsayılan toplam 2.5 sn, fail-open).
+ * - Yalnızca kullanıcı açıkça etkinleştirdiğinde, `READ_CONTACTS` izni mevcutken ve yerel
+ *   kurallar/önbellek eşleşmediğinde çağrılır.
+ * - Doğrudan (proxy'siz) ağ bağlantısı yolu içermez; tüm otomatik sorgular yalnızca fail-closed
+ *   SOCKS5h tüneli (varsayılan: Orbot / Tor `127.0.0.1:9050`, RFC 1929 zorunlu, remote DNS)
+ *   üzerinden gider.
+ * - Veri minimizasyonu için etkin sağlayıcılar sabit sırayla (1. NoSorgulama, 2. KiminTelefonu,
+ *   3. Şikayetvar) sırayla sorgulanır; spam tespiti yapıldığında sonraki sağlayıcılara numara
+ *   gönderilmeden durulur.
  * - Truecaller herkese açık ücretsiz bir sorgu API'si sunmadığından yalnızca tarayıcı kısayolu
  *   (`ACTION_VIEW`) üzerinden desteklenir.
  */
 object OnlineSpamLookup {
-    const val DEFAULT_TOTAL_TIMEOUT_MS: Long = 2_500L
-    const val PROXY_TOTAL_TIMEOUT_MS: Long = 3_800L
-    const val MANUAL_TEST_TIMEOUT_MS: Long = 4_000L
-    const val MANUAL_PROXY_TEST_TIMEOUT_MS: Long = 6_000L
-    const val CONNECT_TIMEOUT_MS: Int = 1_200
-    const val READ_TIMEOUT_MS: Int = 1_800
-    const val PROXY_CONNECT_TIMEOUT_MS: Int = 1_500
-    const val PROXY_READ_TIMEOUT_MS: Int = 3_000
+    const val CALL_TOTAL_TIMEOUT_MS: Long = 3_800L
+    const val MANUAL_TEST_TIMEOUT_MS: Long = 6_000L
+    const val PROXY_CONNECT_TIMEOUT_MS: Int = 1_200
+    const val PROXY_READ_TIMEOUT_MS: Int = 2_400
     const val MAX_RESPONSE_BYTES: Int = 128 * 1024
     const val MAX_COMPRESSED_BYTES: Int = 256 * 1024
 
-    fun recommendedCallTimeoutMs(settings: FilterSettings): Long {
-        return if (settings.onlineProxyMode.isProxied) PROXY_TOTAL_TIMEOUT_MS else DEFAULT_TOTAL_TIMEOUT_MS
-    }
-
-    fun recommendedManualTimeoutMs(settings: FilterSettings): Long {
-        return if (settings.onlineProxyMode.isProxied) MANUAL_PROXY_TEST_TIMEOUT_MS else MANUAL_TEST_TIMEOUT_MS
-    }
-
+    private const val MIN_REMAINING_BUDGET_MS: Long = 150L
     private const val MAX_COMMENTS_SCANNED = 50
     private const val MAX_COMMENT_BLOCK_CHARS = 1_024
-    // Uygulama adı, sürüm veya cihaz modeli içermeyen standart mobil tarayıcı User-Agent'ı
-    internal const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private const val SIKAYETVAR_COMPLAINT_THRESHOLD = 3
 
     private val ALLOWED_HTTP_HOSTS = setOf(
@@ -100,20 +75,6 @@ object OnlineSpamLookup {
         "www.sikayetvar.com"
     )
     private val ALLOWED_BROWSER_HOSTS = ALLOWED_HTTP_HOSTS + "www.truecaller.com"
-
-    private val threadCounter = AtomicInteger(1)
-    private val lookupExecutor = ThreadPoolExecutor(
-        0,
-        8,
-        30L,
-        TimeUnit.SECONDS,
-        SynchronousQueue(),
-        ThreadFactory { runnable ->
-            Thread(runnable, "trspam-lookup-${threadCounter.getAndIncrement()}").apply {
-                isDaemon = true
-            }
-        }
-    )
 
     private val HTML_TAG_REGEX = Regex("<[^>]{1,256}>")
     private val WHITESPACE_REGEX = Regex("\\s+")
@@ -260,7 +221,7 @@ object OnlineSpamLookup {
     }
 
     /**
-     * İnternet izni veya çevrimiçi sorgu kapalıyken bile kullanıcı isteğiyle tarayıcıda (`ACTION_VIEW`)
+     * İnternet sorgusu kapalıyken bile kullanıcı isteğiyle tarayıcıda (`ACTION_VIEW`)
      * açılabilecek arama bağlantılarını üretir.
      */
     fun buildBrowserLookupLinks(rawNumber: String?): List<BrowserLookupLink> {
@@ -309,12 +270,19 @@ object OnlineSpamLookup {
         return emptyList()
     }
 
+    /**
+     * Etkin sağlayıcıları sabit sırayla (1. NoSorgulama, 2. KiminTelefonu, 3. Şikayetvar)
+     * yalnızca SOCKS5h tüneli üzerinden sorgular.
+     *
+     * Veri minimizasyonu: Spam kanıtı bulunduğunda sonraki sağlayıcılara numara gönderilmez.
+     * Fail-closed: Proxy/Orbot erişilemezse doğrudan bağlantıya düşülmez.
+     */
     fun lookup(
         rawNumber: String?,
         settings: FilterSettings,
-        totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
-        earlyExitOnSpam: Boolean = true,
-        fetcher: ((url: String, followRedirects: Boolean) -> HttpResponseData)? = null
+        totalTimeoutMs: Long = CALL_TOTAL_TIMEOUT_MS,
+        stopOnSpam: Boolean = true,
+        fetcher: ((url: String, remainingTimeoutMs: Int) -> HttpResponseData)? = null
     ): OnlineLookupResult {
         val queryNumber = formatTrQueryNumber(rawNumber)
             ?: return OnlineLookupResult(
@@ -324,6 +292,7 @@ object OnlineSpamLookup {
                 sourceResults = emptyList()
             )
 
+        // Sabit, deterministik sağlayıcı önceliği (kuruluma özgü rastgele sıralama yapılmaz)
         val enabledSources = buildList {
             if (settings.useNoSorgulama) add(LookupSource.NOSORGULAMA)
             if (settings.useKiminTelefonu) add(LookupSource.KIMINTELEFONU)
@@ -338,99 +307,41 @@ object OnlineSpamLookup {
             )
         }
 
-        val proxyEndpoint = if (settings.onlineProxyMode.isProxied) {
-            ProxyTunnel.resolveEndpoint(settings)
-                ?: return OnlineLookupResult(
-                    isSpam = false,
-                    reason = "İzin Verildi (Geçersiz Proxy Ayarı — Doğrudan Bağlantı Engellendi)",
-                    hasConclusiveSource = false,
-                    sourceResults = emptyList()
-                )
-        } else {
-            null
-        }
+        val proxyEndpoint = ProxyTunnel.resolveEndpoint(settings)
+            ?: return OnlineLookupResult(
+                isSpam = false,
+                reason = "İzin Verildi (Geçersiz SOCKS5h Proxy Ayarı — Doğrudan Bağlantı Yok)",
+                hasConclusiveSource = false,
+                sourceResults = emptyList()
+            )
 
-        val activeClosers = CopyOnWriteArrayList<() -> Unit>()
-        val effectiveFetcher: (String, Boolean) -> HttpResponseData = fetcher ?: { url, follow ->
-            if (proxyEndpoint != null) {
-                // Fail-closed: proxy seçiliyken asla doğrudan bağlantıya düşme
-                ProxyTunnel.httpsGetViaProxy(
-                    urlString = url,
-                    endpoint = proxyEndpoint,
-                    userAgent = USER_AGENT,
-                    connectTimeoutMs = PROXY_CONNECT_TIMEOUT_MS,
-                    readTimeoutMs = PROXY_READ_TIMEOUT_MS,
-                    maxCompressedBytes = MAX_COMPRESSED_BYTES,
-                    maxResponseBytes = MAX_RESPONSE_BYTES,
-                    activeClosers = activeClosers
-                )
-            } else {
-                defaultHttpGet(url, follow, activeClosers)
-            }
-        }
-
-        val completionService = ExecutorCompletionService<SourceLookupResult>(lookupExecutor)
-        val futures = ArrayList<Future<SourceLookupResult>>(enabledSources.size)
-        for (source in enabledSources) {
-            try {
-                futures.add(
-                    completionService.submit(
-                        Callable {
-                            querySingleSource(source, queryNumber, effectiveFetcher)
-                        }
-                    )
-                )
-            } catch (_: RejectedExecutionException) {
-                // Havuz doluysa çağrıyı bekletmeden diğer kaynaklarla devam et (fail-open)
-            }
+        val effectiveFetcher: (String, Int) -> HttpResponseData = fetcher ?: { url, remainingMs ->
+            val connectMs = minOf(PROXY_CONNECT_TIMEOUT_MS, remainingMs).coerceAtLeast(100)
+            val readMs = minOf(PROXY_READ_TIMEOUT_MS, remainingMs).coerceAtLeast(100)
+            ProxyTunnel.httpsGetViaSocks5h(
+                urlString = url,
+                endpoint = proxyEndpoint,
+                connectTimeoutMs = connectMs,
+                readTimeoutMs = readMs,
+                maxCompressedBytes = MAX_COMPRESSED_BYTES,
+                maxResponseBytes = MAX_RESPONSE_BYTES
+            )
         }
 
         val collected = ArrayList<SourceLookupResult>(enabledSources.size)
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalTimeoutMs.coerceAtLeast(100L))
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalTimeoutMs.coerceAtLeast(150L))
         var timedOut = false
 
-        try {
-            var remainingTasks = futures.size
-            while (remainingTasks > 0) {
-                val remainingNanos = deadlineNanos - System.nanoTime()
-                if (remainingNanos <= 0L) {
-                    timedOut = true
-                    break
-                }
-                val completed = try {
-                    completionService.poll(remainingNanos, TimeUnit.NANOSECONDS)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    timedOut = true
-                    break
-                }
-                if (completed == null) {
-                    timedOut = true
-                    break
-                }
-                remainingTasks--
-                val result = runCatching { completed.get() }.getOrElse {
-                    SourceLookupResult(
-                        source = LookupSource.NOSORGULAMA,
-                        outcome = LookupOutcome.ERROR,
-                        detail = "Sorgu hatası"
-                    )
-                }
-                collected.add(result)
-                if (earlyExitOnSpam && result.outcome == LookupOutcome.SPAM) {
-                    break
-                }
+        for (source in enabledSources) {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+            if (remainingMs < MIN_REMAINING_BUDGET_MS) {
+                timedOut = true
+                break
             }
-        } finally {
-            // Erken çıkış veya zaman aşımında bekleyen soketleri hemen kapat
-            for (close in activeClosers) {
-                runCatching { close() }
-            }
-            activeClosers.clear()
-            for (future in futures) {
-                if (!future.isDone) {
-                    future.cancel(true)
-                }
+            val result = querySingleSource(source, queryNumber, remainingMs.toInt(), effectiveFetcher)
+            collected.add(result)
+            if (stopOnSpam && result.outcome == LookupOutcome.SPAM) {
+                break
             }
         }
 
@@ -448,10 +359,9 @@ object OnlineSpamLookup {
 
         val hasCleanSource = collected.any { it.outcome == LookupOutcome.CLEAN }
         val reason = when {
-            hasCleanSource -> if (proxyEndpoint != null) "Temiz (Çevrimiçi / Proxy)" else "Temiz (Çevrimiçi)"
-            timedOut -> if (proxyEndpoint != null) "İzin Verildi (Proxy Zaman Aşımı)" else "İzin Verildi (Zaman Aşımı)"
-            proxyEndpoint != null -> "İzin Verildi (Proxy/Orbot Erişilemedi — IP Korundu)"
-            else -> "İzin Verildi (Ağ/Kaynak Erişilemedi)"
+            hasCleanSource -> "Temiz (Tor / SOCKS5h)"
+            timedOut -> "İzin Verildi (Tor / Proxy Zaman Aşımı)"
+            else -> "İzin Verildi (Orbot / Proxy Erişilemedi — Doğrudan Bağlantı Yok)"
         }
         return OnlineLookupResult(
             isSpam = false,
@@ -465,20 +375,21 @@ object OnlineSpamLookup {
     internal fun querySingleSource(
         source: LookupSource,
         queryNumber: String,
-        fetcher: (url: String, followRedirects: Boolean) -> HttpResponseData
+        remainingTimeoutMs: Int,
+        fetcher: (url: String, remainingTimeoutMs: Int) -> HttpResponseData
     ): SourceLookupResult {
         return try {
             when (source) {
                 LookupSource.NOSORGULAMA -> {
-                    val response = fetcher("https://www.nosorgulama.com/tel/$queryNumber", false)
+                    val response = fetcher("https://www.nosorgulama.com/tel/$queryNumber", remainingTimeoutMs)
                     parseNoSorgulama(response)
                 }
                 LookupSource.KIMINTELEFONU -> {
-                    val response = fetcher("https://www.kimintelefonu.com/arama2.php?tel=$queryNumber", false)
+                    val response = fetcher("https://www.kimintelefonu.com/arama2.php?tel=$queryNumber", remainingTimeoutMs)
                     parseKiminTelefonu(response)
                 }
                 LookupSource.SIKAYETVAR -> {
-                    val response = fetcher("https://www.sikayetvar.com/$queryNumber", false)
+                    val response = fetcher("https://www.sikayetvar.com/$queryNumber", remainingTimeoutMs)
                     parseSikayetvar(response, queryNumber)
                 }
                 LookupSource.TRUECALLER -> {
@@ -752,89 +663,5 @@ object OnlineSpamLookup {
             .replace("&gt;", ">")
             .replace(WHITESPACE_REGEX, " ")
             .trim()
-    }
-
-    private fun defaultHttpGet(
-        urlString: String,
-        followRedirects: Boolean,
-        activeClosers: CopyOnWriteArrayList<() -> Unit>
-    ): HttpResponseData {
-        require(isAllowedHttpUrl(urlString)) { "İzin verilmeyen sorgu adresi" }
-        val rawConn = URL(urlString).openConnection()
-        val connection = rawConn as? HttpsURLConnection
-            ?: throw SecurityException("Yalnızca HTTPS bağlantıları desteklenir")
-
-        connection.apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = followRedirects
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            useCaches = false
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
-            setRequestProperty("Accept-Language", "tr-TR,tr;q=0.9")
-            setRequestProperty("Accept-Encoding", "gzip")
-            setRequestProperty("Connection", "close")
-        }
-        val closer: () -> Unit = { connection.disconnect() }
-        activeClosers.add(closer)
-        return try {
-            val statusCode = connection.responseCode
-            val location = connection.getHeaderField("Location")
-            if (statusCode in 300..399 && !followRedirects) {
-                return HttpResponseData(statusCode = statusCode, locationHeader = location, body = "")
-            }
-            val rawStream: InputStream? = if (statusCode in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream
-            }
-            val body = if (rawStream != null) {
-                val boundedRaw = BoundedInputStream(rawStream, MAX_COMPRESSED_BYTES)
-                val isGzip = connection.contentEncoding?.equals("gzip", ignoreCase = true) == true
-                val stream = if (isGzip) GZIPInputStream(boundedRaw) else boundedRaw
-                stream.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) }
-            } else {
-                ""
-            }
-            HttpResponseData(statusCode = statusCode, locationHeader = location, body = body)
-        } finally {
-            activeClosers.remove(closer)
-            connection.disconnect()
-        }
-    }
-
-    private fun readBoundedUtf8(inputStream: InputStream, maxBytes: Int): String {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        var total = 0
-        while (total < maxBytes) {
-            val toRead = minOf(buffer.size, maxBytes - total)
-            val read = inputStream.read(buffer, 0, toRead)
-            if (read <= 0) break
-            output.write(buffer, 0, read)
-            total += read
-        }
-        return output.toString(Charsets.UTF_8.name())
-    }
-
-    private class BoundedInputStream(
-        input: InputStream,
-        private var remaining: Int
-    ) : FilterInputStream(input) {
-        override fun read(): Int {
-            if (remaining <= 0) return -1
-            val b = super.read()
-            if (b != -1) remaining--
-            return b
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (remaining <= 0) return -1
-            val toRead = minOf(len, remaining)
-            val n = super.read(b, off, toRead)
-            if (n > 0) remaining -= n
-            return n
-        }
     }
 }

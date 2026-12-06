@@ -186,6 +186,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
     var pendingContactsOnlyEnable by remember { mutableStateOf(false) }
     var onlineLookupPermWarning by remember { mutableStateOf(false) }
     var pendingOnlineLookupEnable by remember { mutableStateOf(false) }
+    var showOnlineConsentDialog by remember { mutableStateOf(false) }
     var proxyHostInput by remember { mutableStateOf(settings.customProxyHost) }
     var proxyPortInput by remember { mutableStateOf(settings.customProxyPort.toString()) }
     var proxyInputError by remember { mutableStateOf<String?>(null) }
@@ -390,7 +391,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
             }
             if (pendingOnlineLookupEnable) {
                 onlineTestResult = null
-                updateSettings(settings.copy(onlineLookupEnabled = true))
+                showOnlineConsentDialog = true
             }
         } else {
             if (pendingContactsOnlyEnable) {
@@ -473,6 +474,34 @@ fun SpamShieldScreen(activity: FragmentActivity) {
             val normalized = TrSpamEngine.normalizeTrNumber(testNumber)
             if (normalized.isEmpty()) null else SpamLookupCache.getFresh(context, normalized)
         }
+    }
+
+    if (showOnlineConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showOnlineConsentDialog = false },
+            title = { Text("Çevrimiçi Sorgu Gizlilik Onayı") },
+            text = {
+                Text(
+                    text = "Sorgulanan bilinmeyen telefon numarası, seçili sorgu sağlayıcısına Tor (Orbot SOCKS5h) üzerinden iletilir. Gerçek IP adresiniz bu sağlayıcıya gönderilmez, hedef alan adı yerel DNS'e sorulmaz ve rehberinizdeki kişiler asla sorgulanmaz. Bilinmeyen telefon numarasının hiçbir üçüncü partiye iletilmesini istemiyorsanız bu özelliği kapalı (varsayılan) bırakın.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showOnlineConsentDialog = false
+                    onlineLookupPermWarning = false
+                    onlineTestResult = null
+                    updateSettings(settings.copy(onlineLookupEnabled = true))
+                }) {
+                    Text("Anladım, Etkinleştir")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOnlineConsentDialog = false }) {
+                    Text("İptal")
+                }
+            }
+        )
     }
 
     val legacySettingsToConfirm = pendingLegacyImportSettings
@@ -867,17 +896,21 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ToggleRow(
-                            label = "Bilinmeyen Numaralarda Çevrimiçi Sorgu",
+                            label = "Bilinmeyen Numaralarda Çevrimiçi Sorgu (Tor / Orbot)",
                             checked = settings.onlineLookupEnabled
                         ) { enabled ->
-                            if (enabled && !hasContactsPerm) {
-                                pendingContactsOnlyEnable = false
-                                pendingOnlineLookupEnable = true
-                                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                            if (enabled) {
+                                if (!hasContactsPerm) {
+                                    pendingContactsOnlyEnable = false
+                                    pendingOnlineLookupEnable = true
+                                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                } else {
+                                    showOnlineConsentDialog = true
+                                }
                             } else {
                                 onlineLookupPermWarning = false
                                 onlineTestResult = null
-                                updateSettings(settings.copy(onlineLookupEnabled = enabled))
+                                updateSettings(settings.copy(onlineLookupEnabled = false))
                             }
                         }
                         if (onlineLookupPermWarning) {
@@ -888,26 +921,22 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             )
                         }
                         Text(
-                            text = "Gizlilik Uyarısı: Bu özellik açıldığında yerel kurallarda eşleşmeyen bilinmeyen arayanların gerçek telefon numaraları (özetlenmeden) seçili üçüncü parti servislere (NoSorgulama, KiminTelefonu, Şikayetvar) HTTPS ile gönderilir. Bu servisler sorgulanan numarayı ve ağ bağlantı bilginizi (IP adresiniz vb.) görebilir; kayıt/saklama politikaları TRSpamShield kontrolünde değildir.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
                             text = if (settings.onlineLookupEnabled && hasContactsPerm) {
-                                "Aktif: Önce Beyaz Liste, Rehber, yerel kurallar ve yerel önbellek kontrol edilir. Yalnızca rehber dışı bilinmeyen TR numaraları seçili kaynaklarda paralel (en fazla 2,5 sn, fail-open) sorgulanır."
+                                "Aktif (Tor / Orbot SOCKS5h): Önce Beyaz Liste, Rehber, yerel kurallar ve yerel önbellek kontrol edilir. Eşleşmeyen bilinmeyen TR numaraları sırayla (1. NoSorgulama, 2. KiminTelefonu, 3. Şikayetvar; en fazla 3,8 sn) yalnızca SOCKS5h tüneliyle sorgulanır; spam bulunduğunda durulur."
                             } else {
-                                "Kapalı / Askıda (Varsayılan): Hiçbir ağ isteği yapılmaz, tüm koruma %100 çevrimdışı çalışır. İstediğiniz numarayı aşağıdan tarayıcı kısayollarıyla (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller) tek dokunuşta açabilirsiniz."
+                                "Kapalı / Askıda (Varsayılan — %100 Çevrimdışı): Hiçbir ağ isteği yapılmaz, sorgulanan numaralar üçüncü partilere iletilmez. İstediğiniz numarayı aşağıdan tarayıcı kısayollarıyla (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller) tek dokunuşta açabilirsiniz."
                             },
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (settings.onlineLookupEnabled) {
                             HorizontalDivider()
-                            ToggleRow("NoSorgulama.com", settings.useNoSorgulama) {
+                            ToggleRow("1. NoSorgulama.com", settings.useNoSorgulama) {
                                 updateSettings(settings.copy(useNoSorgulama = it))
                             }
-                            ToggleRow("KiminTelefonu.com", settings.useKiminTelefonu) {
+                            ToggleRow("2. KiminTelefonu.com", settings.useKiminTelefonu) {
                                 updateSettings(settings.copy(useKiminTelefonu = it))
                             }
-                            ToggleRow("Şikayetvar.com", settings.useSikayetvar) {
+                            ToggleRow("3. Şikayetvar.com", settings.useSikayetvar) {
                                 updateSettings(settings.copy(useSikayetvar = it))
                             }
                             if (!settings.useNoSorgulama && !settings.useKiminTelefonu && !settings.useSikayetvar) {
@@ -923,52 +952,37 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             )
                             HorizontalDivider()
                             Text(
-                                text = "IP Gizleme / Proxy (Orbot / Tor / Özel Proxy)",
+                                text = "Minimum Ağ İzi & Tor İzolasyonu (Doğrudan Bağlantı Yok)",
                                 fontWeight = FontWeight.SemiBold,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                text = if (settings.onlineProxyMode.isProxied) {
-                                    "Sıfır Sızıntı / Fail-Closed: Sorgular yalnızca seçili proxy üzerinden gider (hedef alan adı yerel DNS'e sorulmaz, Tor'da her sorgu ayrı devre/çıkış IP'si kullanır, TLS oturumu paylaşılmaz, çerez/uygulama parmak izi gönderilmez). Orbot/proxy kapalıysa doğrudan bağlantıya ASLA düşülmez, gerçek IP sızmaz; çağrı yine de çalar."
-                                } else {
-                                    "Uyarı: Doğrudan modda sorgu siteleri gerçek IP adresinizi görebilir. Gerçek IP'nizi gizlemek için varsayılan Orbot / Tor (SOCKS5h) veya özel proxy seçin."
-                                },
+                                text = "TRSpamShield, Tor üzerinden yapılan sorgularda uygulama adı/sürümü, cihaz kimliği, kalıcı tanımlayıcı, çerez, Referer, Origin veya Accept-Language göndermez. Her sorguda ayrı Tor akış/devre izolasyonu (IsolateSOCKSAuth, RFC 1929 zorunlu) kullanılır, hedef alan adı yerel DNS'e sorulmaz ve TLS oturum yeniden kullanımını önlemek için her sorgu sonrası oturum geçersiz kılınır. Orbot kapalıysa doğrudan bağlantıya ASLA düşülmez. Sorgulanan telefon numarası seçilen sorgu hizmetine iletilir.",
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            OnlineProxyMode.values().toList().chunked(2).forEach { rowModes ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    rowModes.forEach { mode ->
-                                        val selected = settings.onlineProxyMode == mode
-                                        if (selected) {
-                                            Button(
-                                                modifier = Modifier.weight(1f),
-                                                onClick = { }
-                                            ) {
-                                                Text(mode.displayName, style = MaterialTheme.typography.labelSmall)
-                                            }
+                            ToggleRow(
+                                label = "Gelişmiş: Özel SOCKS5h Proxy Kullan (Kapalıysa Orbot 127.0.0.1:9050)",
+                                checked = settings.onlineProxyMode == OnlineProxyMode.CUSTOM_SOCKS5
+                            ) { useCustom ->
+                                proxyInputError = null
+                                proxyTestStatus = null
+                                onlineTestResult = null
+                                updateSettings(
+                                    settings.copy(
+                                        onlineProxyMode = if (useCustom) {
+                                            OnlineProxyMode.CUSTOM_SOCKS5
                                         } else {
-                                            OutlinedButton(
-                                                modifier = Modifier.weight(1f),
-                                                onClick = {
-                                                    proxyInputError = null
-                                                    proxyTestStatus = null
-                                                    onlineTestResult = null
-                                                    updateSettings(settings.copy(onlineProxyMode = mode))
-                                                }
-                                            ) {
-                                                Text(mode.displayName, style = MaterialTheme.typography.labelSmall)
-                                            }
+                                            OnlineProxyMode.ORBOT_SOCKS5
                                         }
-                                    }
-                                }
+                                    )
+                                )
                             }
-                            if (
-                                settings.onlineProxyMode == OnlineProxyMode.CUSTOM_SOCKS5 ||
-                                settings.onlineProxyMode == OnlineProxyMode.CUSTOM_HTTP
-                            ) {
+                            if (settings.onlineProxyMode == OnlineProxyMode.CUSTOM_SOCKS5) {
+                                Text(
+                                    text = "Uyarı: Özel bir SOCKS5h proxy kullandığınızda proxy sunucusunun operatörü bağlantı üst verilerinizi (IP adresiniz ve hedef alan adı) görebilir. Yalnızca güvendiğiniz kendi proxy'nizi kullanın.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1024,51 +1038,49 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                                 )
                                             )
                                             proxyTestIsError = false
-                                            proxyTestStatus = "Özel proxy kaydedildi ($trimmedHost:$parsedPort)."
+                                            proxyTestStatus = "Özel SOCKS5h proxy kaydedildi ($trimmedHost:$parsedPort)."
                                         }
                                     }
                                 }) {
                                     Text("Proxy Ayarını Kaydet")
                                 }
                             }
-                            if (settings.onlineProxyMode.isProxied) {
-                                OutlinedButton(
-                                    enabled = !isProxyTestBusy,
-                                    onClick = {
-                                        val endpoint = ProxyTunnel.resolveEndpoint(settings)
-                                        if (endpoint == null) {
-                                            proxyTestIsError = true
-                                            proxyTestStatus = "Geçerli bir proxy adresi ve portu kaydedin."
-                                            return@OutlinedButton
-                                        }
-                                        isProxyTestBusy = true
-                                        proxyTestIsError = false
-                                        proxyTestStatus = "Proxy bağlantısı test ediliyor..."
-                                        ioExecutor.execute {
-                                            val result = ProxyTunnel.testProxyReachability(endpoint)
-                                            mainExecutor.execute {
-                                                isProxyTestBusy = false
-                                                proxyTestIsError = result.isFailure
-                                                proxyTestStatus = result.getOrElse { err ->
-                                                    "Proxy/Orbot erişilemedi (${endpoint.host}:${endpoint.port}): ${err.localizedMessage ?: "Bağlantı reddedildi"}"
-                                                }
+                            OutlinedButton(
+                                enabled = !isProxyTestBusy,
+                                onClick = {
+                                    val endpoint = ProxyTunnel.resolveEndpoint(settings)
+                                    if (endpoint == null) {
+                                        proxyTestIsError = true
+                                        proxyTestStatus = "Geçerli bir SOCKS5h proxy adresi ve portu kaydedin."
+                                        return@OutlinedButton
+                                    }
+                                    isProxyTestBusy = true
+                                    proxyTestIsError = false
+                                    proxyTestStatus = "Orbot / SOCKS5h bağlantısı test ediliyor..."
+                                    ioExecutor.execute {
+                                        val result = ProxyTunnel.testProxyReachability(endpoint)
+                                        mainExecutor.execute {
+                                            isProxyTestBusy = false
+                                            proxyTestIsError = result.isFailure
+                                            proxyTestStatus = result.getOrElse { err ->
+                                                "Orbot / Proxy erişilemedi (${endpoint.host}:${endpoint.port}): ${err.localizedMessage ?: "Bağlantı reddedildi"}"
                                             }
                                         }
                                     }
-                                ) {
-                                    Text(if (isProxyTestBusy) "Test Ediliyor..." else "Proxy Bağlantısını Test Et")
                                 }
-                                proxyTestStatus?.let { msg ->
-                                    Text(
-                                        text = msg,
-                                        color = if (proxyTestIsError) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
+                            ) {
+                                Text(if (isProxyTestBusy) "Test Ediliyor..." else "Orbot / Proxy Bağlantısını Test Et")
+                            }
+                            proxyTestStatus?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    color = if (proxyTestIsError) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                         HorizontalDivider()
@@ -1269,8 +1281,8 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                 val result = OnlineSpamLookup.lookup(
                                     rawNumber = numberSnapshot,
                                     settings = settingsSnapshot,
-                                    totalTimeoutMs = OnlineSpamLookup.recommendedManualTimeoutMs(settingsSnapshot),
-                                    earlyExitOnSpam = false
+                                    totalTimeoutMs = OnlineSpamLookup.MANUAL_TEST_TIMEOUT_MS,
+                                    stopOnSpam = false
                                 )
                                 if (normalized.isNotEmpty() && (result.isSpam || result.hasConclusiveSource)) {
                                     SpamLookupCache.put(
