@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Yalnızca kullanıcı ayarlardan "Çevrimiçi Yedek Sorgu" seçeneğini açıkça açtığında
+         ve yalnızca yerel kurallarda eşleşmeyen bilinmeyen numaralar için kullanılır. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"
@@ -10,9 +13,11 @@
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.TRSpamShield"
+        android:usesCleartextTraffic="false"
         tools:targetApi="31">
 
         <activity

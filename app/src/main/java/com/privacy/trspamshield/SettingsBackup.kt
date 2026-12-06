@@ -17,12 +17,14 @@ import javax.crypto.spec.SecretKeySpec
  * ve reflection kullanmayan, R8 full-mode ve JVM birim testleriyle uyumlu JSON serileştirici.
  */
 object SettingsBackup {
-    const val SCHEMA_VERSION = 1
+    const val SCHEMA_VERSION = 2
     const val MAX_BACKUP_BYTES = 256 * 1024
     const val PASSPHRASE_DIGIT_COUNT = 30
     const val DEFAULT_KDF_ITERATIONS = 250_000
 
     private const val MAX_JSON_DEPTH = 16
+    private const val MAX_JSON_OBJECT_KEYS = 64
+    private const val MAX_JSON_ARRAY_ITEMS = 2048
     private const val MIN_KDF_ITERATIONS = 100_000
     private const val MAX_KDF_ITERATIONS = 1_000_000
     private const val FORMAT_VERSION: Byte = 1
@@ -45,6 +47,10 @@ object SettingsBackup {
         "blockForeign",
         "contactsOnlyMode",
         "allowContacts",
+        "onlineLookupEnabled",
+        "useNoSorgulama",
+        "useKiminTelefonu",
+        "useSikayetvar",
         "customRegexList",
         "whitelist"
     )
@@ -231,6 +237,10 @@ object SettingsBackup {
         sb.append("  \"blockForeign\": ").append(settings.blockForeign).append(",\n")
         sb.append("  \"contactsOnlyMode\": ").append(settings.contactsOnlyMode).append(",\n")
         sb.append("  \"allowContacts\": ").append(settings.allowContacts).append(",\n")
+        sb.append("  \"onlineLookupEnabled\": ").append(settings.onlineLookupEnabled).append(",\n")
+        sb.append("  \"useNoSorgulama\": ").append(settings.useNoSorgulama).append(",\n")
+        sb.append("  \"useKiminTelefonu\": ").append(settings.useKiminTelefonu).append(",\n")
+        sb.append("  \"useSikayetvar\": ").append(settings.useSikayetvar).append(",\n")
         sb.append("  \"customRegexList\": ")
         appendStringArray(sb, settings.customRegexList.sorted())
         sb.append(",\n")
@@ -252,10 +262,12 @@ object SettingsBackup {
 
             val versionValue = parsed["schemaVersion"]
             if (versionValue != null) {
-                val version = (versionValue as? Number)?.toInt()
-                    ?: throw IllegalArgumentException("Geçersiz schemaVersion alanı")
-                require(version == SCHEMA_VERSION) {
-                    "Desteklenmeyen yedek sürümü: $version"
+                require(versionValue is Long) {
+                    "Geçersiz schemaVersion alanı"
+                }
+                val version = versionValue.toInt()
+                require(versionValue == version.toLong() && version in 1..SCHEMA_VERSION) {
+                    "Desteklenmeyen yedek sürümü: $versionValue"
                 }
             }
 
@@ -301,6 +313,10 @@ object SettingsBackup {
                 blockForeign = boolField("blockForeign", defaults.blockForeign),
                 contactsOnlyMode = boolField("contactsOnlyMode", defaults.contactsOnlyMode),
                 allowContacts = boolField("allowContacts", defaults.allowContacts),
+                onlineLookupEnabled = boolField("onlineLookupEnabled", defaults.onlineLookupEnabled),
+                useNoSorgulama = boolField("useNoSorgulama", defaults.useNoSorgulama),
+                useKiminTelefonu = boolField("useKiminTelefonu", defaults.useKiminTelefonu),
+                useSikayetvar = boolField("useSikayetvar", defaults.useSikayetvar),
                 customRegexList = customRegex,
                 whitelist = whitelist
             )
@@ -390,6 +406,9 @@ object SettingsBackup {
                     skipWhitespace()
                     expect(':')
                     val value = parseValue()
+                    if (result.size >= MAX_JSON_OBJECT_KEYS && key !in result) {
+                        throw IllegalArgumentException("JSON nesnesi çok fazla anahtar içeriyor")
+                    }
                     result[key] = value
                     skipWhitespace()
                     when (peek()) {
@@ -417,6 +436,9 @@ object SettingsBackup {
                     return result
                 }
                 while (true) {
+                    if (result.size >= MAX_JSON_ARRAY_ITEMS) {
+                        throw IllegalArgumentException("JSON dizisi çok fazla öğe içeriyor")
+                    }
                     result.add(parseValue())
                     skipWhitespace()
                     when (peek()) {

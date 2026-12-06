@@ -6,10 +6,13 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -44,6 +47,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -105,6 +109,16 @@ private fun copySensitiveText(context: Context, label: String, text: String) {
     clipboard.setPrimaryClip(clip)
 }
 
+private fun openUrlInBrowser(context: Context, url: String) {
+    if (!OnlineSpamLookup.isAllowedBrowserUrl(url)) return
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
+
 private fun formatPassphraseTwoLines(passphrase: String): String {
     val groups = passphrase.split(' ')
     if (groups.size != 6) return passphrase
@@ -131,12 +145,16 @@ fun SpamShieldScreen(activity: FragmentActivity) {
     var hasVaultKey by remember { mutableStateOf(BackupKeyVault.hasStoredPassphrase(context)) }
     var settings by remember { mutableStateOf(TrSpamEngine.loadSettings(context)) }
     var logs by remember { mutableStateOf(TrSpamEngine.getBlockedLogs(context)) }
+    var cacheCount by remember { mutableIntStateOf(SpamLookupCache.getFreshCount(context)) }
 
     var newRegex by remember { mutableStateOf("") }
     var regexError by remember { mutableStateOf<String?>(null) }
     var newWhitelist by remember { mutableStateOf("") }
     var whitelistError by remember { mutableStateOf<String?>(null) }
     var testNumber by remember { mutableStateOf("") }
+    var isOnlineTestBusy by remember { mutableStateOf(false) }
+    var onlineTestResult by remember { mutableStateOf<OnlineLookupResult?>(null) }
+    var browserLookupNumber by remember { mutableStateOf<String?>(null) }
     var contactsOnlyWarning by remember { mutableStateOf(false) }
     var pendingContactsOnlyEnable by remember { mutableStateOf(false) }
 
@@ -337,6 +355,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     canUseDeviceAuth = BackupKeyVault.canAuthenticate(context)
                     hasVaultKey = BackupKeyVault.hasStoredPassphrase(context)
                     logs = TrSpamEngine.getBlockedLogs(context)
+                    cacheCount = SpamLookupCache.getFreshCount(context)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     // Uygulama arka plana giderken 30 haneli kurtarma kodunu ekrandan gizle
@@ -356,6 +375,20 @@ fun SpamShieldScreen(activity: FragmentActivity) {
         }
     }
 
+    val isShowingSensitiveSecret = showManualExportDialog ||
+        recoveryCodeToShow != null ||
+        pendingImportBytes != null
+    DisposableEffect(isShowingSensitiveSecret) {
+        if (isShowingSensitiveSecret) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     val normalizedWhitelist = remember(settings.whitelist) {
         settings.whitelist
             .map { TrSpamEngine.normalizeTrNumber(it) }
@@ -369,6 +402,54 @@ fun SpamShieldScreen(activity: FragmentActivity) {
         } else {
             TrSpamEngine.evaluate(testNumber, isContact = false, settings = settings)
         }
+    }
+
+    val testBrowserLinks = remember(testNumber) {
+        OnlineSpamLookup.buildBrowserLookupLinks(testNumber)
+    }
+
+    val testCachedEntry = remember(testNumber, cacheCount, settings.onlineLookupEnabled) {
+        if (!settings.onlineLookupEnabled || testNumber.isBlank()) {
+            null
+        } else {
+            val normalized = TrSpamEngine.normalizeTrNumber(testNumber)
+            if (normalized.isEmpty()) null else SpamLookupCache.getFresh(context, normalized)
+        }
+    }
+
+    val dialogLookupNumber = browserLookupNumber
+    if (dialogLookupNumber != null) {
+        val links = remember(dialogLookupNumber) {
+            OnlineSpamLookup.buildBrowserLookupLinks(dialogLookupNumber)
+        }
+        AlertDialog(
+            onDismissRequest = { browserLookupNumber = null },
+            title = { Text("Tarayıcıda Numara Sorgula") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "$dialogLookupNumber numarasını harici tarayıcınızda açmak için bir kaynak seçin (uygulama içinden ağ isteği gönderilmez):",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    links.forEach { link ->
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                browserLookupNumber = null
+                                openUrlInBrowser(context, link.url)
+                            }
+                        ) {
+                            Text("${link.source.displayName} ile Ara")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { browserLookupNumber = null }) {
+                    Text("Kapat")
+                }
+            }
+        )
     }
 
     val currentExportPassphrase = pendingExportPassphrase
@@ -549,7 +630,11 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "İnternet izni yok. Tüm filtreleme %100 cihaz içinde çalışır.",
+                    text = if (settings.onlineLookupEnabled) {
+                        "Yerel filtreler önceliklidir. Yalnızca bilinmeyen numaralar için çevrimiçi yedek sorgu aktif."
+                    } else {
+                        "Çevrimdışı mod aktif. Çevrimiçi yedek sorgu kapalıyken hiçbir ağ isteği yapılmaz."
+                    },
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -680,6 +765,75 @@ fun SpamShieldScreen(activity: FragmentActivity) {
             }
 
             item {
+                Text("Çevrimiçi Yedek Sorgu (İsteğe Bağlı / Opt-in)", fontWeight = FontWeight.Bold)
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ToggleRow(
+                            label = "Bilinmeyen Numaralarda Çevrimiçi Sorgu",
+                            checked = settings.onlineLookupEnabled
+                        ) { enabled ->
+                            onlineTestResult = null
+                            updateSettings(settings.copy(onlineLookupEnabled = enabled))
+                        }
+                        Text(
+                            text = if (settings.onlineLookupEnabled) {
+                                "Aktif: Önce Beyaz Liste, Rehber, yerel kurallar ve yerel önbellek kontrol edilir. Yalnızca yerelde eşleşmeyen bilinmeyen TR numaraları seçili kaynaklarda paralel (en fazla 2,5 sn, fail-open) sorgulanır."
+                            } else {
+                                "Kapalı (Varsayılan): Hiçbir ağ isteği yapılmaz, tüm koruma %100 çevrimdışı çalışır. İstediğiniz numarayı aşağıdan tarayıcı kısayollarıyla (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller) tek dokunuşta açabilirsiniz."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (settings.onlineLookupEnabled) {
+                            HorizontalDivider()
+                            ToggleRow("NoSorgulama.com", settings.useNoSorgulama) {
+                                updateSettings(settings.copy(useNoSorgulama = it))
+                            }
+                            ToggleRow("KiminTelefonu.com", settings.useKiminTelefonu) {
+                                updateSettings(settings.copy(useKiminTelefonu = it))
+                            }
+                            ToggleRow("Şikayetvar.com", settings.useSikayetvar) {
+                                updateSettings(settings.copy(useSikayetvar = it))
+                            }
+                            if (!settings.useNoSorgulama && !settings.useKiminTelefonu && !settings.useSikayetvar) {
+                                Text(
+                                    text = "Uyarı: En az bir çevrimiçi kaynak seçmelisiniz.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Text(
+                                text = "Not: Truecaller herkese açık ücretsiz bir sorgu API'si sunmadığı için yalnızca tarayıcı kısayolu ile desteklenir.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Yerel sorgu önbelleği: $cacheCount numara (7 gün spam / 24 sa temiz)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (cacheCount > 0) {
+                                TextButton(onClick = {
+                                    SpamLookupCache.clear(context)
+                                    cacheCount = 0
+                                }) {
+                                    Text("Temizle")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 Text("Özel Regex / Önek Engelle (Örn: ^0212444.*)", fontWeight = FontWeight.Bold)
                 Row(
                     verticalAlignment = Alignment.Top,
@@ -763,6 +917,11 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                     TrSpamEngine.normalizeTrNumber(trimmed).isEmpty() ->
                                     whitelistError = "Geçerli bir telefon numarası girin"
                                 else -> {
+                                    val normalized = TrSpamEngine.normalizeTrNumber(trimmed)
+                                    if (normalized.isNotEmpty()) {
+                                        SpamLookupCache.remove(context, normalized)
+                                        cacheCount = SpamLookupCache.getFreshCount(context)
+                                    }
                                     updateSettings(settings.copy(whitelist = settings.whitelist + trimmed))
                                     newWhitelist = ""
                                     whitelistError = null
@@ -789,7 +948,10 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                 Text("Numara Test Et (Rehber Dışı Simülasyon)", fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = testNumber,
-                    onValueChange = { testNumber = it },
+                    onValueChange = {
+                        testNumber = it
+                        onlineTestResult = null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("0850 222 12 22 veya +44 20 7946 0958") },
                     singleLine = true
@@ -797,9 +959,9 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                 testDecision?.let { decision ->
                     Text(
                         text = if (decision.shouldBlock) {
-                            "Sonuç: Engellenir — ${decision.reason}"
+                            "Yerel Sonuç: Engellenir — ${decision.reason}"
                         } else {
-                            "Sonuç: İzin Verilir — ${decision.reason}"
+                            "Yerel Sonuç: İzin Verilir — ${decision.reason}"
                         },
                         color = if (decision.shouldBlock) {
                             MaterialTheme.colorScheme.error
@@ -810,6 +972,115 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(top = 4.dp)
                     )
+                }
+                testCachedEntry?.let { cached ->
+                    Text(
+                        text = if (cached.isSpam) {
+                            "Önbellek Sonucu: Engellenir — ${cached.reason}"
+                        } else {
+                            "Önbellek Sonucu: Temiz"
+                        },
+                        color = if (cached.isSpam) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                val canRunOnlineTest = settings.onlineLookupEnabled &&
+                    (settings.useNoSorgulama || settings.useKiminTelefonu || settings.useSikayetvar) &&
+                    OnlineSpamLookup.formatTrQueryNumber(testNumber) != null
+                if (canRunOnlineTest) {
+                    OutlinedButton(
+                        enabled = !isOnlineTestBusy,
+                        modifier = Modifier.padding(top = 6.dp),
+                        onClick = {
+                            val numberSnapshot = testNumber
+                            val settingsSnapshot = settings
+                            val normalized = TrSpamEngine.normalizeTrNumber(numberSnapshot)
+                            isOnlineTestBusy = true
+                            onlineTestResult = null
+                            ioExecutor.execute {
+                                val result = OnlineSpamLookup.lookup(
+                                    rawNumber = numberSnapshot,
+                                    settings = settingsSnapshot,
+                                    totalTimeoutMs = OnlineSpamLookup.MANUAL_TEST_TIMEOUT_MS,
+                                    earlyExitOnSpam = false
+                                )
+                                if (normalized.isNotEmpty() && (result.isSpam || result.hasConclusiveSource)) {
+                                    SpamLookupCache.put(
+                                        context = context,
+                                        normalizedNumber = normalized,
+                                        isSpam = result.isSpam,
+                                        reason = result.reason
+                                    )
+                                }
+                                val updatedCount = SpamLookupCache.getFreshCount(context)
+                                mainExecutor.execute {
+                                    isOnlineTestBusy = false
+                                    cacheCount = updatedCount
+                                    if (testNumber == numberSnapshot && settings.onlineLookupEnabled) {
+                                        onlineTestResult = result
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isOnlineTestBusy) "Çevrimiçi Sorgulanıyor..." else "Çevrimiçi Sorgula")
+                    }
+                }
+                onlineTestResult?.let { result ->
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (result.isSpam) {
+                                "Çevrimiçi Sonuç: Engellenir — ${result.reason}"
+                            } else {
+                                "Çevrimiçi Sonuç: İzin Verilir — ${result.reason}"
+                            },
+                            color = if (result.isSpam) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        result.sourceResults.forEach { src ->
+                            Text(
+                                text = "• ${src.detail}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+                if (testBrowserLinks.isNotEmpty()) {
+                    Text(
+                        text = "Tarayıcıda Tek Dokunuşla Ara (Çevrimdışı Çalışır):",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    testBrowserLinks.chunked(2).forEach { rowLinks ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowLinks.forEach { link ->
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { openUrlInBrowser(context, link.url) }
+                                ) {
+                                    Text(link.source.displayName)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -956,6 +1227,9 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                         TrSpamEngine.normalizeTrNumber(entry.number).let {
                             it.isNotEmpty() && it !in normalizedWhitelist
                         }
+                    val canLookupInBrowser = entry != null &&
+                        entry.number != "Gizli Numara" &&
+                        OnlineSpamLookup.buildBrowserLookupLinks(entry.number).isNotEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -966,8 +1240,20 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
+                        if (canLookupInBrowser && entry != null) {
+                            TextButton(onClick = {
+                                browserLookupNumber = entry.number
+                            }) {
+                                Text("Sorgula")
+                            }
+                        }
                         if (canWhitelist && entry != null) {
                             TextButton(onClick = {
+                                val normalized = TrSpamEngine.normalizeTrNumber(entry.number)
+                                if (normalized.isNotEmpty()) {
+                                    SpamLookupCache.remove(context, normalized)
+                                    cacheCount = SpamLookupCache.getFreshCount(context)
+                                }
                                 updateSettings(settings.copy(whitelist = settings.whitelist + entry.number))
                             }) {
                                 Text("Beyaz Liste")

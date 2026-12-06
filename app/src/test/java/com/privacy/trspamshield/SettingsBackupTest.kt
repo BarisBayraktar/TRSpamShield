@@ -35,6 +35,10 @@ class SettingsBackupTest {
             blockForeign = true,
             contactsOnlyMode = true,
             allowContacts = true,
+            onlineLookupEnabled = true,
+            useNoSorgulama = true,
+            useKiminTelefonu = false,
+            useSikayetvar = true,
             customRegexList = setOf("^555123\\d{4}$", "^0212444.*"),
             whitelist = setOf("0850 222 12 22", "+90 532 111 22 33")
         )
@@ -81,6 +85,10 @@ class SettingsBackupTest {
             blockForeign = true,
             contactsOnlyMode = true,
             allowContacts = true,
+            onlineLookupEnabled = true,
+            useNoSorgulama = true,
+            useKiminTelefonu = false,
+            useSikayetvar = true,
             customRegexList = setOf("^555123\\d{4}$", "^0212444.*"),
             whitelist = setOf("0850 222 12 22", "+90 532 111 22 33")
         )
@@ -107,6 +115,10 @@ class SettingsBackupTest {
         assertTrue(restored.blockForeign)
         assertTrue(restored.blockAllOperators)
         assertFalse(restored.blockVoipCallCenters)
+        assertFalse(restored.onlineLookupEnabled)
+        assertTrue(restored.useNoSorgulama)
+        assertTrue(restored.useKiminTelefonu)
+        assertTrue(restored.useSikayetvar)
         assertEquals(setOf("^0212945.*"), restored.customRegexList)
         assertEquals(setOf("0850 222 00 00"), restored.whitelist)
     }
@@ -116,8 +128,13 @@ class SettingsBackupTest {
         assertTrue(SettingsBackup.importFromJson("not json").isFailure)
         assertTrue(SettingsBackup.importFromJson("{}").isFailure)
         assertTrue(SettingsBackup.importFromJson("""{"schemaVersion": 99}""").isFailure)
+        assertTrue(SettingsBackup.importFromJson("""{"schemaVersion": 1.5}""").isFailure)
         assertTrue(SettingsBackup.importFromJson("""{"schemaVersion": 1, "block0850": "evet"}""").isFailure)
         assertTrue(SettingsBackup.importFromJson("""{"schemaVersion": 1, "whitelist": "0850"}""").isFailure)
+
+        // Aşırı sayıda anahtar içeren JSON reddedilmelidir
+        val manyKeys = "{" + (1..80).joinToString(",") { "\"k$it\":true" } + "}"
+        assertTrue(SettingsBackup.importFromJson(manyKeys).isFailure)
 
         // Derin iç içe geçmiş JSON StackOverflowError yerine temiz hata döndürmelidir
         val deepNested = "{\"a\":" + "[".repeat(40) + "]".repeat(40) + "}"

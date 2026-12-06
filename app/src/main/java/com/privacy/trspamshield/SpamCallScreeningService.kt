@@ -13,7 +13,7 @@ import java.util.concurrent.RejectedExecutionException
 
 class SpamCallScreeningService : CallScreeningService() {
 
-    private val screeningExecutor = Executors.newSingleThreadExecutor()
+    private val screeningExecutor = Executors.newFixedThreadPool(2)
 
     override fun onScreenCall(callDetails: Call.Details) {
         if (callDetails.callDirection != Call.Details.DIRECTION_INCOMING) {
@@ -71,7 +71,9 @@ class SpamCallScreeningService : CallScreeningService() {
 
         val isContact = if (
             hasContactsPermission &&
-            (effectiveSettings.allowContacts || effectiveSettings.contactsOnlyMode) &&
+            (effectiveSettings.allowContacts ||
+                effectiveSettings.contactsOnlyMode ||
+                effectiveSettings.onlineLookupEnabled) &&
             !isHiddenPresentation &&
             !rawNumber.isNullOrBlank()
         ) {
@@ -80,14 +82,27 @@ class SpamCallScreeningService : CallScreeningService() {
             false
         }
 
-        val decision = TrSpamEngine.evaluate(
+        val localDecision = TrSpamEngine.evaluate(
             rawNumber = rawNumber,
             isContact = isContact,
             settings = effectiveSettings,
             isHiddenPresentation = isHiddenPresentation
         )
 
-        return if (decision.shouldBlock) {
+        val finalDecision = if (
+            !localDecision.shouldBlock &&
+            !localDecision.isDefinitive &&
+            !isContact &&
+            effectiveSettings.onlineLookupEnabled &&
+            !isHiddenPresentation &&
+            !rawNumber.isNullOrBlank()
+        ) {
+            evaluateWithCacheAndOnlineFallback(rawNumber, effectiveSettings)
+        } else {
+            localDecision
+        }
+
+        return if (finalDecision.shouldBlock) {
             val displayNumber = if (isHiddenPresentation || rawNumber.isNullOrBlank()) {
                 "Gizli Numara"
             } else {
@@ -96,7 +111,7 @@ class SpamCallScreeningService : CallScreeningService() {
             TrSpamEngine.logBlockedCall(
                 applicationContext,
                 displayNumber,
-                decision.reason
+                finalDecision.reason
             )
             CallResponse.Builder()
                 .setDisallowCall(true)
@@ -107,6 +122,57 @@ class SpamCallScreeningService : CallScreeningService() {
         } else {
             allowResponse()
         }
+    }
+
+    private fun evaluateWithCacheAndOnlineFallback(
+        rawNumber: String,
+        settings: FilterSettings
+    ): Decision {
+        if (OnlineSpamLookup.formatTrQueryNumber(rawNumber) == null) {
+            return Decision(false, "Temiz")
+        }
+        val normalized = TrSpamEngine.normalizeTrNumber(rawNumber)
+        if (normalized.isEmpty()) {
+            return Decision(false, "Temiz")
+        }
+
+        // 1. Önce cihaz içi TTL önbelleğini kontrol et (anında, ağ trafiği sıfır)
+        val cached = SpamLookupCache.getFresh(applicationContext, normalized)
+        if (cached != null) {
+            return if (cached.isSpam) {
+                Decision(true, "Önbellek — ${cached.reason}")
+            } else {
+                Decision(false, "Temiz (Önbellek)")
+            }
+        }
+
+        // 2. Önbellekte yoksa paralel çevrimiçi yedek sorgu (<= 2.5 sn, fail-open)
+        val lookupResult = OnlineSpamLookup.lookup(
+            rawNumber = rawNumber,
+            settings = settings,
+            totalTimeoutMs = OnlineSpamLookup.DEFAULT_TOTAL_TIMEOUT_MS,
+            earlyExitOnSpam = true
+        )
+
+        if (lookupResult.isSpam) {
+            SpamLookupCache.put(
+                context = applicationContext,
+                normalizedNumber = normalized,
+                isSpam = true,
+                reason = lookupResult.reason
+            )
+            return Decision(true, lookupResult.reason)
+        }
+
+        if (lookupResult.hasConclusiveSource) {
+            SpamLookupCache.put(
+                context = applicationContext,
+                normalizedNumber = normalized,
+                isSpam = false,
+                reason = lookupResult.reason
+            )
+        }
+        return Decision(false, lookupResult.reason)
     }
 
     private fun hasContactsPermission(): Boolean {

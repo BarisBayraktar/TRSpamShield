@@ -91,6 +91,20 @@ class TrSpamEngineTest {
         val clean = TrSpamEngine.evaluate("0533 123 45 67", isContact = false, settings)
         assertFalse(clean.shouldBlock)
         assertEquals("Temiz", clean.reason)
+        assertFalse(clean.isDefinitive)
+
+        // Beyaz liste ve rehber eşleşmeleri kesin (isDefinitive=true) olmalı, çevrimiçi sorguya düşmemelidir
+        val whitelisted = TrSpamEngine.evaluate(
+            "0533 123 45 67",
+            isContact = false,
+            settings.copy(whitelist = setOf("05331234567"))
+        )
+        assertFalse(whitelisted.shouldBlock)
+        assertTrue(whitelisted.isDefinitive)
+
+        val contact = TrSpamEngine.evaluate("0533 123 45 67", isContact = true, settings)
+        assertFalse(contact.shouldBlock)
+        assertTrue(contact.isDefinitive)
     }
 
     @Test
@@ -129,14 +143,20 @@ class TrSpamEngineTest {
     @Test
     fun securityHardening_rejectsUnsafeRegexAndSanitizesLogFields() {
         assertFalse(TrSpamEngine.isValidRegex("(\\d+)+x"))
+        assertFalse(TrSpamEngine.isValidRegex("((\\d)+)+x"))
+        assertFalse(TrSpamEngine.isValidRegex("((a|b))+x"))
         assertFalse(TrSpamEngine.isValidRegex("(.*)*9"))
         assertFalse(TrSpamEngine.isValidRegex("(a|aa)+"))
+        assertFalse(TrSpamEngine.isValidRegex("(.*)\\1+"))
+        assertFalse(TrSpamEngine.isValidRegex("(?=\\d+)0212"))
+        assertFalse(TrSpamEngine.isValidRegex("\\d{5,2}"))
         assertFalse(TrSpamEngine.isValidRegex("\\d{500}"))
         assertFalse(TrSpamEngine.isValidRegex("^" + "1".repeat(200)))
         assertFalse(TrSpamEngine.isValidRegex("^0212\n123"))
 
         assertTrue(TrSpamEngine.isValidRegex("^(800|900)\\d{7}$"))
         assertTrue(TrSpamEngine.isValidRegex("^(\\+90|0)?212\\d{7}$"))
+        assertTrue(TrSpamEngine.isValidRegex("^(\\+90|0)?(212|216)\\d{7}$"))
 
         val sanitized = TrSpamEngine.sanitizeLogField("0532\n123 | sahte\r\nsatir")
         assertFalse(sanitized.contains('\n'))

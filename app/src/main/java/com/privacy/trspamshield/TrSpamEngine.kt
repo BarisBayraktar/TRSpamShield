@@ -16,13 +16,18 @@ data class FilterSettings(
     val blockForeign: Boolean = false,          // +90 dışı yabancı ülke aramaları
     val contactsOnlyMode: Boolean = false,      // Sadece rehber + beyaz liste (Nükleer Mod)
     val allowContacts: Boolean = true,          // Rehberde kayıtlı kişilere her zaman izin ver
+    val onlineLookupEnabled: Boolean = false,   // Bilinmeyen numaralar için isteğe bağlı (opt-in) çevrimiçi sorgu
+    val useNoSorgulama: Boolean = true,         // Çevrimiçi kaynak: nosorgulama.com
+    val useKiminTelefonu: Boolean = true,       // Çevrimiçi kaynak: kimintelefonu.com
+    val useSikayetvar: Boolean = true,          // Çevrimiçi kaynak: sikayetvar.com
     val customRegexList: Set<String> = emptySet(),
     val whitelist: Set<String> = emptySet()
 )
 
 data class Decision(
     val shouldBlock: Boolean,
-    val reason: String
+    val reason: String,
+    val isDefinitive: Boolean = true
 )
 
 data class BlockedLogEntry(
@@ -47,9 +52,9 @@ object TrSpamEngine {
 
     private val logLock = Any()
     private val HIDDEN_NUMBER_TOKENS = setOf("private", "unknown", "anonymous", "restricted")
-    private val NESTED_QUANTIFIER_PATTERN =
-        Regex("\\([^)]*(?:\\||\\+|\\*|\\{\\d)[^)]*\\)\\s*(?:\\+|\\*|\\{\\d)")
     private val BOUNDED_QUANTIFIER_PATTERN = Regex("\\{(\\d+)(?:,(\\d*))?\\}")
+    private val BACKREFERENCE_PATTERN = Regex("\\\\(?:[1-9]|k<)")
+    private val LOOKAROUND_PATTERN = Regex("\\(\\?(?:=|!|<=|<!)")
 
     // 1. Türk Telekom, Turkcell, Vodafone (Mobil & Sabit & Kampanya Hatları)
     private val OPERATOR_PATTERNS = listOf(
@@ -129,14 +134,64 @@ object TrSpamEngine {
     fun isValidRegex(pattern: String): Boolean {
         if (pattern.isBlank() || pattern.length > MAX_REGEX_LENGTH) return false
         if (pattern.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
-        if (NESTED_QUANTIFIER_PATTERN.containsMatchIn(pattern)) return false
+        if (BACKREFERENCE_PATTERN.containsMatchIn(pattern)) return false
+        if (LOOKAROUND_PATTERN.containsMatchIn(pattern)) return false
+        if (hasNestedQuantifierOrAlternation(pattern)) return false
         for (match in BOUNDED_QUANTIFIER_PATTERN.findAll(pattern)) {
             val min = match.groupValues[1].toIntOrNull() ?: return false
             val maxStr = match.groupValues[2]
             val max = if (maxStr.isEmpty()) min else (maxStr.toIntOrNull() ?: return false)
-            if (min > MAX_REGEX_QUANTIFIER || max > MAX_REGEX_QUANTIFIER) return false
+            if (min > MAX_REGEX_QUANTIFIER || max > MAX_REGEX_QUANTIFIER || min > max) return false
         }
         return runCatching { Regex(pattern) }.isSuccess
+    }
+
+    /**
+     * Çok katmanlı parantez gruplarında (örn. `((\d)+)+x`, `((a|b)+)*`)
+     * felaket boyutlu geri izlemeyi (ReDoS) doğrusal zamanda tespit eder.
+     */
+    private fun hasNestedQuantifierOrAlternation(pattern: String): Boolean {
+        // Stack elemanları: her açık '(' grubu için içinde niceleyici veya '|' bulunup bulunmadığı
+        val groupHasRisk = ArrayDeque<Boolean>()
+        var inCharClass = false
+        var i = 0
+        while (i < pattern.length) {
+            val ch = pattern[i]
+            if (ch == '\\') {
+                i += 2
+                continue
+            }
+            if (inCharClass) {
+                if (ch == ']') inCharClass = false
+                i++
+                continue
+            }
+            when (ch) {
+                '[' -> inCharClass = true
+                '(' -> groupHasRisk.addLast(false)
+                ')' -> {
+                    val innerRisk = if (groupHasRisk.isNotEmpty()) groupHasRisk.removeLast() else false
+                    var next = i + 1
+                    while (next < pattern.length && pattern[next].isWhitespace()) next++
+                    val isQuantified = next < pattern.length &&
+                        (pattern[next] == '+' || pattern[next] == '*' || pattern[next] == '{')
+                    if (isQuantified && innerRisk) {
+                        return true
+                    }
+                    // Alt gruptaki risk (veya alt grubun kendisinin niceleyici alması) üst gruba yayılır
+                    if (groupHasRisk.isNotEmpty() && (innerRisk || isQuantified)) {
+                        groupHasRisk[groupHasRisk.lastIndex] = true
+                    }
+                }
+                '+', '*', '{', '|' -> {
+                    if (groupHasRisk.isNotEmpty()) {
+                        groupHasRisk[groupHasRisk.lastIndex] = true
+                    }
+                }
+            }
+            i++
+        }
+        return false
     }
 
     fun isForeignNumber(raw: String): Boolean {
@@ -218,7 +273,12 @@ object TrSpamEngine {
                 return Decision(true, "Yabancı Ülke Numarası")
             }
             // Yabancı numaralara Türkiye önek/blok kuralları uygulanmaz; yalnızca özel kurallar kontrol edilir
-            return evaluateCustomRegex(trimmedRaw, normalized, settings.customRegexList)
+            val foreignRegexDecision = evaluateCustomRegex(trimmedRaw, normalized, settings.customRegexList)
+            return if (foreignRegexDecision.shouldBlock) {
+                foreignRegexDecision
+            } else {
+                Decision(false, "Temiz", isDefinitive = true)
+            }
         }
 
         // 5. Tüm GSM Operatörleri (Türk Telekom, Turkcell, Vodafone)
@@ -277,7 +337,7 @@ object TrSpamEngine {
                 return Decision(true, "Özel Kural: $pattern")
             }
         }
-        return Decision(false, "Temiz")
+        return Decision(false, "Temiz", isDefinitive = false)
     }
 
     fun sanitizeLogField(value: String): String {
@@ -315,6 +375,10 @@ object TrSpamEngine {
             blockForeign = prefs.getBoolean("block_foreign", false),
             contactsOnlyMode = prefs.getBoolean("contacts_only", false),
             allowContacts = prefs.getBoolean("allow_contacts", true),
+            onlineLookupEnabled = prefs.getBoolean("online_lookup_enabled", false),
+            useNoSorgulama = prefs.getBoolean("online_use_nosorgulama", true),
+            useKiminTelefonu = prefs.getBoolean("online_use_kimintelefonu", true),
+            useSikayetvar = prefs.getBoolean("online_use_sikayetvar", true),
             customRegexList = prefs.getStringSet("custom_regex", emptySet())?.toSet() ?: emptySet(),
             whitelist = prefs.getStringSet("whitelist", emptySet())?.toSet() ?: emptySet()
         )
@@ -333,6 +397,10 @@ object TrSpamEngine {
             .putBoolean("block_foreign", settings.blockForeign)
             .putBoolean("contacts_only", settings.contactsOnlyMode)
             .putBoolean("allow_contacts", settings.allowContacts)
+            .putBoolean("online_lookup_enabled", settings.onlineLookupEnabled)
+            .putBoolean("online_use_nosorgulama", settings.useNoSorgulama)
+            .putBoolean("online_use_kimintelefonu", settings.useKiminTelefonu)
+            .putBoolean("online_use_sikayetvar", settings.useSikayetvar)
             .putStringSet("custom_regex", settings.customRegexList.toSet())
             .putStringSet("whitelist", settings.whitelist.toSet())
             .apply()
