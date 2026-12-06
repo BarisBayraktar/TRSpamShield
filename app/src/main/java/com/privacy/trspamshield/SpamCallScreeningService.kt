@@ -62,12 +62,8 @@ class SpamCallScreeningService : CallScreeningService() {
         val settings = TrSpamEngine.loadSettings(applicationContext)
         val hasContactsPermission = hasContactsPermission()
 
-        // Rehber izni yoksa "Sadece Rehber Modu" tüm kayıtlı kişileri yanlışlıkla engellemesin diye devre dışı bırakılır.
-        val effectiveSettings = if (settings.contactsOnlyMode && !hasContactsPermission) {
-            settings.copy(contactsOnlyMode = false)
-        } else {
-            settings
-        }
+        // Rehber izni yoksa hem Sadece Rehber Modu hem de Çevrimiçi Yedek Sorgu güvenlik/gizlilik amacıyla devre dışı bırakılır.
+        val effectiveSettings = TrSpamEngine.resolveEffectiveSettings(settings, hasContactsPermission)
 
         val isContact = if (
             hasContactsPermission &&
@@ -92,6 +88,7 @@ class SpamCallScreeningService : CallScreeningService() {
         val finalDecision = if (
             !localDecision.shouldBlock &&
             !localDecision.isDefinitive &&
+            hasContactsPermission &&
             !isContact &&
             effectiveSettings.onlineLookupEnabled &&
             !isHiddenPresentation &&

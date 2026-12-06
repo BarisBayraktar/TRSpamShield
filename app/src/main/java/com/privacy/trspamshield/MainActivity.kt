@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -98,15 +100,40 @@ private fun hasContactsPermission(context: Context): Boolean {
     ) == PackageManager.PERMISSION_GRANTED
 }
 
-private fun copySensitiveText(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-    val clip = ClipData.newPlainText(label, text)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        clip.description.extras = PersistableBundle().apply {
-            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+private object SensitiveClipboardCleaner {
+    private const val CLEAR_DELAY_MS = 60_000L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingClear: Runnable? = null
+
+    fun copyAndScheduleClear(context: Context, label: String, text: String) {
+        val appContext = context.applicationContext
+        val clipboard = appContext.getSystemService(ClipboardManager::class.java) ?: return
+        val clip = ClipData.newPlainText(label, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
         }
+        clipboard.setPrimaryClip(clip)
+
+        pendingClear?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            runCatching {
+                val current = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.text?.toString()
+                if (current == text) {
+                    clipboard.clearPrimaryClip()
+                }
+            }
+            pendingClear = null
+        }
+        pendingClear = task
+        mainHandler.postDelayed(task, CLEAR_DELAY_MS)
     }
-    clipboard.setPrimaryClip(clip)
+}
+
+private fun copySensitiveText(context: Context, label: String, text: String) {
+    SensitiveClipboardCleaner.copyAndScheduleClear(context, label, text)
 }
 
 private fun openUrlInBrowser(context: Context, url: String) {
@@ -157,6 +184,8 @@ fun SpamShieldScreen(activity: FragmentActivity) {
     var browserLookupNumber by remember { mutableStateOf<String?>(null) }
     var contactsOnlyWarning by remember { mutableStateOf(false) }
     var pendingContactsOnlyEnable by remember { mutableStateOf(false) }
+    var onlineLookupPermWarning by remember { mutableStateOf(false) }
+    var pendingOnlineLookupEnable by remember { mutableStateOf(false) }
 
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var backupIsError by remember { mutableStateOf(false) }
@@ -166,6 +195,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
     var recoveryCodeToShow by remember { mutableStateOf<String?>(null) }
     var passphraseCopied by remember { mutableStateOf(false) }
     var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingLegacyImportSettings by remember { mutableStateOf<FilterSettings?>(null) }
     var restorePassphrase by remember { mutableStateOf("") }
     var restoreDialogError by remember { mutableStateOf<String?>(null) }
     var restoreDialogHint by remember { mutableStateOf<String?>(null) }
@@ -175,19 +205,25 @@ fun SpamShieldScreen(activity: FragmentActivity) {
         TrSpamEngine.saveSettings(context, updated)
     }
 
-    fun applyRestoredSettings(restored: FilterSettings) {
-        val needsPermForContactsOnly = restored.contactsOnlyMode && !hasContactsPerm
-        val safeRestored = if (needsPermForContactsOnly) {
-            restored.copy(contactsOnlyMode = false)
-        } else {
-            restored
-        }
+    fun applyRestoredSettings(restored: FilterSettings, fromLegacyPlaintext: Boolean = false) {
+        val disabledContactsOnly = restored.contactsOnlyMode && !hasContactsPerm
+        val disabledOnlineLookup = restored.onlineLookupEnabled && !hasContactsPerm
+        val safeRestored = TrSpamEngine.resolveEffectiveSettings(restored, hasContactsPerm)
         updateSettings(safeRestored)
         backupIsError = false
-        backupStatus = if (needsPermForContactsOnly) {
-            "Ayarlar geri yüklendi. Rehber izni olmadığı için Sadece Rehber Modu kapalı bırakıldı."
+        val prefix = if (fromLegacyPlaintext) {
+            "Eski şifresiz yedek geri yüklendi."
         } else {
             "Şifreli yedek başarıyla geri yüklendi."
+        }
+        backupStatus = when {
+            disabledContactsOnly && disabledOnlineLookup ->
+                "$prefix Rehber izni olmadığı için Sadece Rehber Modu ve Çevrimiçi Sorgu kapalı bırakıldı."
+            disabledContactsOnly ->
+                "$prefix Rehber izni olmadığı için Sadece Rehber Modu kapalı bırakıldı."
+            disabledOnlineLookup ->
+                "$prefix Rehber izni olmadığı için Çevrimiçi Sorgu kapalı bırakıldı."
+            else -> prefix
         }
     }
 
@@ -306,11 +342,12 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                                 backupStatus = null
                             }
                         } else {
-                            // Eski şifresiz JSON yedekleri ile geriye dönük uyumluluk
+                            // Eski şifresiz JSON yedekleri: bütünlük doğrulanamadığı için kullanıcı onayı iste
                             val plainResult = SettingsBackup.importFromJson(String(bytes, Charsets.UTF_8))
                             Arrays.fill(bytes, 0.toByte())
                             plainResult.onSuccess { restored ->
-                                applyRestoredSettings(restored)
+                                pendingLegacyImportSettings = restored
+                                backupStatus = null
                             }.onFailure { err ->
                                 backupIsError = true
                                 backupStatus = "Geri yükleme başarısız: ${err.localizedMessage ?: "Geçersiz yedek dosyası"}"
@@ -337,13 +374,24 @@ fun SpamShieldScreen(activity: FragmentActivity) {
         hasContactsPerm = granted
         if (granted) {
             contactsOnlyWarning = false
+            onlineLookupPermWarning = false
             if (pendingContactsOnlyEnable) {
                 updateSettings(settings.copy(contactsOnlyMode = true, allowContacts = true))
             }
-        } else if (pendingContactsOnlyEnable) {
-            contactsOnlyWarning = true
+            if (pendingOnlineLookupEnable) {
+                onlineTestResult = null
+                updateSettings(settings.copy(onlineLookupEnabled = true))
+            }
+        } else {
+            if (pendingContactsOnlyEnable) {
+                contactsOnlyWarning = true
+            }
+            if (pendingOnlineLookupEnable) {
+                onlineLookupPermWarning = true
+            }
         }
         pendingContactsOnlyEnable = false
+        pendingOnlineLookupEnable = false
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -417,6 +465,34 @@ fun SpamShieldScreen(activity: FragmentActivity) {
         }
     }
 
+    val legacySettingsToConfirm = pendingLegacyImportSettings
+    if (legacySettingsToConfirm != null) {
+        AlertDialog(
+            onDismissRequest = { pendingLegacyImportSettings = null },
+            title = { Text("Şifresiz Eski Yedek Uyarısı") },
+            text = {
+                Text(
+                    text = "Seçilen dosya eski şifresiz JSON biçimindedir; bütünlüğü ve kaynağı doğrulanamaz. İçe aktarma işlemi çevrimiçi sorgu, beyaz liste, özel regex ve engelleme kurallarınızı değiştirecektir. Yalnızca güvendiğiniz kendi yedeğinizse devam edin.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val toApply = legacySettingsToConfirm
+                    pendingLegacyImportSettings = null
+                    applyRestoredSettings(toApply, fromLegacyPlaintext = true)
+                }) {
+                    Text("Yine de Geri Yükle")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLegacyImportSettings = null }) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
+
     val dialogLookupNumber = browserLookupNumber
     if (dialogLookupNumber != null) {
         val links = remember(dialogLookupNumber) {
@@ -480,7 +556,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                         copySensitiveText(context, "TRSpamShield Parola", currentExportPassphrase)
                         passphraseCopied = true
                     }) {
-                        Text(if (passphraseCopied) "Kopyalandı" else "Parolayı Kopyala")
+                        Text(if (passphraseCopied) "Kopyalandı (60 sn sonra silinir)" else "Parolayı Kopyala")
                     }
                 }
             },
@@ -531,7 +607,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                         copySensitiveText(context, "TRSpamShield Kurtarma Kodu", visibleRecoveryCode)
                         passphraseCopied = true
                     }) {
-                        Text(if (passphraseCopied) "Kopyalandı" else "Kodu Kopyala")
+                        Text(if (passphraseCopied) "Kopyalandı (60 sn sonra silinir)" else "Kodu Kopyala")
                     }
                 }
             },
@@ -629,11 +705,12 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
+                val effectiveOnlineActive = settings.onlineLookupEnabled && hasContactsPerm
                 Text(
-                    text = if (settings.onlineLookupEnabled) {
-                        "Yerel filtreler önceliklidir. Yalnızca bilinmeyen numaralar için çevrimiçi yedek sorgu aktif."
+                    text = if (effectiveOnlineActive) {
+                        "Yerel filtreler önceliklidir. Yalnızca rehber dışı bilinmeyen numaralar için çevrimiçi yedek sorgu aktif."
                     } else {
-                        "Çevrimdışı mod aktif. Çevrimiçi yedek sorgu kapalıyken hiçbir ağ isteği yapılmaz."
+                        "Çevrimdışı mod aktif. Çevrimiçi yedek sorgu kapalı veya askıda iken hiçbir ağ isteği yapılmaz."
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -673,6 +750,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             if (!hasContactsPerm) {
                                 OutlinedButton(onClick = {
                                     pendingContactsOnlyEnable = false
+                                    pendingOnlineLookupEnable = false
                                     contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                                 }) {
                                     Text("Rehber İzni Ver")
@@ -683,7 +761,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                 }
             }
 
-            if ((settings.allowContacts || settings.contactsOnlyMode) && !hasContactsPerm) {
+            if ((settings.allowContacts || settings.contactsOnlyMode || settings.onlineLookupEnabled) && !hasContactsPerm) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -691,12 +769,18 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             containerColor = MaterialTheme.colorScheme.errorContainer
                         )
                     ) {
-                        Text(
-                            text = if (settings.contactsOnlyMode) {
+                        val warningMessage = when {
+                            settings.contactsOnlyMode && settings.onlineLookupEnabled ->
+                                "Uyarı: Rehber izni verilmediği için Sadece Rehber Modu ve Çevrimiçi Yedek Sorgu, kayıtlı kişilerinizi korumak amacıyla geçici olarak devre dışıdır."
+                            settings.contactsOnlyMode ->
                                 "Uyarı: Rehber izni verilmediği için Sadece Rehber Modu güvenlik amacıyla geçici olarak devre dışıdır."
-                            } else {
+                            settings.onlineLookupEnabled ->
+                                "Uyarı: Rehber izni verilmediği için Çevrimiçi Yedek Sorgu, kayıtlı kişilerinizi dış servislere göndermemek amacıyla geçici olarak devre dışıdır."
+                            else ->
                                 "Uyarı: Rehber izni verilmeden kayıtlı kişileriniz tanınamaz."
-                            },
+                        }
+                        Text(
+                            text = warningMessage,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(12.dp)
@@ -743,6 +827,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                 }
                 ToggleRow("Sadece Rehber Modu (Kayıtsız Herkesi Engelle)", settings.contactsOnlyMode) { enabled ->
                     if (enabled && !hasContactsPerm) {
+                        pendingOnlineLookupEnable = false
                         pendingContactsOnlyEnable = true
                         contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     } else {
@@ -775,14 +860,32 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                             label = "Bilinmeyen Numaralarda Çevrimiçi Sorgu",
                             checked = settings.onlineLookupEnabled
                         ) { enabled ->
-                            onlineTestResult = null
-                            updateSettings(settings.copy(onlineLookupEnabled = enabled))
+                            if (enabled && !hasContactsPerm) {
+                                pendingContactsOnlyEnable = false
+                                pendingOnlineLookupEnable = true
+                                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                            } else {
+                                onlineLookupPermWarning = false
+                                onlineTestResult = null
+                                updateSettings(settings.copy(onlineLookupEnabled = enabled))
+                            }
+                        }
+                        if (onlineLookupPermWarning) {
+                            Text(
+                                text = "Çevrimiçi yedek sorgu, rehberinizdeki kişilerin dış servislere gönderilmemesini garanti etmek için Rehber İzni gerektirir.",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                         Text(
-                            text = if (settings.onlineLookupEnabled) {
-                                "Aktif: Önce Beyaz Liste, Rehber, yerel kurallar ve yerel önbellek kontrol edilir. Yalnızca yerelde eşleşmeyen bilinmeyen TR numaraları seçili kaynaklarda paralel (en fazla 2,5 sn, fail-open) sorgulanır."
+                            text = "Gizlilik Uyarısı: Bu özellik açıldığında yerel kurallarda eşleşmeyen bilinmeyen arayanların gerçek telefon numaraları (özetlenmeden) seçili üçüncü parti servislere (NoSorgulama, KiminTelefonu, Şikayetvar) HTTPS ile gönderilir. Bu servisler sorgulanan numarayı ve ağ bağlantı bilginizi (IP adresiniz vb.) görebilir; kayıt/saklama politikaları TRSpamShield kontrolünde değildir.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = if (settings.onlineLookupEnabled && hasContactsPerm) {
+                                "Aktif: Önce Beyaz Liste, Rehber, yerel kurallar ve yerel önbellek kontrol edilir. Yalnızca rehber dışı bilinmeyen TR numaraları seçili kaynaklarda paralel (en fazla 2,5 sn, fail-open) sorgulanır."
                             } else {
-                                "Kapalı (Varsayılan): Hiçbir ağ isteği yapılmaz, tüm koruma %100 çevrimdışı çalışır. İstediğiniz numarayı aşağıdan tarayıcı kısayollarıyla (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller) tek dokunuşta açabilirsiniz."
+                                "Kapalı / Askıda (Varsayılan): Hiçbir ağ isteği yapılmaz, tüm koruma %100 çevrimdışı çalışır. İstediğiniz numarayı aşağıdan tarayıcı kısayollarıyla (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller) tek dokunuşta açabilirsiniz."
                             },
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -990,6 +1093,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     )
                 }
                 val canRunOnlineTest = settings.onlineLookupEnabled &&
+                    hasContactsPerm &&
                     (settings.useNoSorgulama || settings.useKiminTelefonu || settings.useSikayetvar) &&
                     OnlineSpamLookup.formatTrQueryNumber(testNumber) != null
                 if (canRunOnlineTest) {

@@ -108,6 +108,19 @@ class TrSpamEngineTest {
     }
 
     @Test
+    fun resolveEffectiveSettings_disablesContactsOnlyAndOnlineLookupWithoutContactsPermission() {
+        val raw = FilterSettings(contactsOnlyMode = true, onlineLookupEnabled = true)
+
+        val withoutPerm = TrSpamEngine.resolveEffectiveSettings(raw, hasContactsPermission = false)
+        assertFalse(withoutPerm.contactsOnlyMode)
+        assertFalse(withoutPerm.onlineLookupEnabled)
+
+        val withPerm = TrSpamEngine.resolveEffectiveSettings(raw, hasContactsPermission = true)
+        assertTrue(withPerm.contactsOnlyMode)
+        assertTrue(withPerm.onlineLookupEnabled)
+    }
+
+    @Test
     fun evaluate_appliesContactsOnlyForeignAndCustomRegex() {
         val contactsOnly = FilterSettings(contactsOnlyMode = true, allowContacts = false)
         assertTrue(TrSpamEngine.evaluate("0533 123 45 67", isContact = false, contactsOnly).shouldBlock)

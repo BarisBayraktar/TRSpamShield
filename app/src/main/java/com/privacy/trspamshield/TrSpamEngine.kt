@@ -227,6 +227,20 @@ object TrSpamEngine {
         return digits
     }
 
+    fun resolveEffectiveSettings(
+        settings: FilterSettings,
+        hasContactsPermission: Boolean
+    ): FilterSettings {
+        if (hasContactsPermission) return settings
+        // Rehber izni yoksa:
+        // - Sadece Rehber Modu kayıtlı kişileri yanlışlıkla engellemesin diye devre dışı bırakılır.
+        // - Çevrimiçi Yedek Sorgu, kayıtlı kişilerin dış servislere sızmasını önlemek için devre dışı bırakılır.
+        return settings.copy(
+            contactsOnlyMode = false,
+            onlineLookupEnabled = false
+        )
+    }
+
     fun evaluate(
         rawNumber: String?,
         isContact: Boolean,
