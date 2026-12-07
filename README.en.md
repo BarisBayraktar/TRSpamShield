@@ -2,7 +2,7 @@
 
 [Türkçe](README.md) | **English**
 
-[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.privacy.trspamshield%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2FTRSpamShield%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22TRSpamShield%22%2C%22overrideSource%22%3A%22Codeberg%22%7D)
+[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.privacy.trspamshield%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2FTRSpamShield%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22TRSpamShield%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on F-Droid](assets/badge_fdroid.svg)](https://f-droid.org/packages/com.privacy.trspamshield/)
 
 A privacy-focused, local-first Android call-screening app that blocks Turkish GSM operators (**Türk Telekom, Turkcell, Vodafone**), TV & internet providers (**Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet**), **0850 / 444 / 0800 / 0900** lines, optional **VoIP/dealer call-center blocks**, hidden numbers, and international calls — with optional (**opt-in, off by default**) online fallback lookup and on-device TTL caching for unknown numbers.
 
