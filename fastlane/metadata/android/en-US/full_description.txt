@@ -1,0 +1,15 @@
+TRSpamShield is a privacy-focused, local-first Android call-screening app built for Turkey. It blocks telemarketers from Turkish GSM operators (Türk Telekom, Turkcell, Vodafone), TV and ISP providers (Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet), 0850 / 444 / 0800 / 0900 lines, optional VoIP/dealer ranges, hidden numbers, and international calls.
+
+Features:
+- 100% local offline call screening by default — zero network requests unless you explicitly opt in
+- Operator, TV/ISP, prefix (0850, 444, 0800, 0900), hidden caller, and international call rules
+- Whitelist, saved-contacts protection, one-tap whitelisting from the blocked-call log, and Contacts-Only Mode
+- Optional opt-in online fallback lookup strictly over fail-closed Tor / Orbot SOCKS5h (mandatory RFC 1929 per-query circuit isolation, remote DNS, no direct internet fallback) with on-device salted-hash TTL caching
+- One-tap browser lookup shortcuts (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller)
+- Validated custom regex rules with ReDoS protection and a Live Number Tester
+- Optional encrypted .trsb backups (30-digit passphrase with PBKDF2-HMAC-SHA256 + AES-256-GCM, or Android Keystore biometric/PIN unlock)
+- Material You dynamic light/dark theme
+
+Privacy:
+- No analytics, ads, trackers, or Google Play Services
+- Cloud backup disabled; blocked logs, lookup cache, and Keystore vault excluded from device transfers

@@ -1,0 +1,15 @@
+TRSpamShield, Türkiye'deki GSM operatörleri (Türk Telekom, Turkcell, Vodafone), TV ve internet sağlayıcıları (Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet), 0850 / 444 / 0800 / 0900 hatları, isteğe bağlı VoIP/bayi çağrı merkezleri, gizli numaralar ve yurt dışı aramalarını yerel öncelikli olarak engelleyen, gizlilik odaklı bir Android çağrı filtreleme uygulamasıdır.
+
+Özellikler:
+- Varsayılan olarak %100 çevrimdışı yerel çağrı engelleme (açık onay olmadan hiçbir ağ isteği yapılmaz)
+- Operatör, TV/ISP, önek (0850, 444, 0800, 0900), gizli numara ve yurt dışı çağrı kuralları
+- Beyaz liste, rehber koruması, engellenenler kaydından tek dokunuşla beyaz listeye ekleme ve Sadece Rehber Modu
+- İsteğe bağlı çevrimiçi yedek sorgu: yalnızca fail-closed Tor / Orbot SOCKS5h üzerinden (zorunlu RFC 1929 devre izolasyonu, uzak DNS, doğrudan bağlantı yok) ve cihaz içi tuzlanmış özet önbelleğiyle
+- Tek dokunuşla tarayıcı sorgusu (NoSorgulama, KiminTelefonu, Şikayetvar, Truecaller)
+- ReDoS korumalı özel Regex kuralları ve Canlı Numara Test aracı
+- İsteğe bağlı şifreli .trsb yedekleme (30 haneli parola + PBKDF2-HMAC-SHA256 + AES-256-GCM veya Android Keystore biyometrik/PIN)
+- Sistem teması ve dinamik Material You renkleri
+
+Gizlilik:
+- Reklam, analiz, izleyici veya Google Play Hizmetleri içermez
+- Bulut yedekleme kapalıdır; çağrı geçmişi, önbellek ve Keystore kasası cihaz aktarımının dışındadır

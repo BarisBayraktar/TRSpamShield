@@ -1,0 +1,3 @@
+- Removed direct and HTTP proxy modes; automatic online lookups now enforce fail-closed Tor / Orbot SOCKS5h with mandatory RFC 1929 per-query circuit isolation
+- Switched online fallback to sequential minimal lookups (stops immediately on first spam match)
+- Clarified fail-closed Orbot Power User Mode (port 9050) and GrapheneOS/CalyxOS Network permission setup

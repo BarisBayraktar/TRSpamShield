@@ -1,0 +1,3 @@
+- Doğrudan ve HTTP proxy modları kaldırıldı; çevrimiçi sorgular artık yalnızca zorunlu RFC 1929 devre izolasyonlu fail-closed Tor / Orbot SOCKS5h üzerinden çalışır
+- Çevrimiçi yedek sorgular sıralı ve en az paylaşımlı hale getirildi (ilk spam tespitinde durur)
+- Orbot Power User Mode (9050 portu) ve GrapheneOS/CalyxOS Ağ izni belgelendi

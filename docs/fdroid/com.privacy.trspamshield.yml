@@ -1,0 +1,33 @@
+Categories:
+  - Phone & SMS
+  - Security
+License: AGPL-3.0-or-later
+AuthorName: BarisBayraktar
+SourceCode: https://codefloe.com/BarisBayraktar/TRSpamShield
+IssueTracker: https://codefloe.com/BarisBayraktar/TRSpamShield/issues
+Changelog: https://codefloe.com/BarisBayraktar/TRSpamShield/releases
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: Optional opt-in online spam lookup (disabled by default) queries third-party Turkish caller-ID web services over Tor/Orbot SOCKS5h.
+
+AutoName: TRSpamShield
+
+RepoType: git
+Repo: https://codefloe.com/BarisBayraktar/TRSpamShield.git
+
+Binaries: https://codefloe.com/BarisBayraktar/TRSpamShield/releases/download/v%v/app-release.apk
+AllowedAPKSigningKeys: 271db20c2abd398c06c5cfe70bb0245f8e4150da7eb5b4eaa9e0c2e9d89c8619
+
+Builds:
+  - versionName: 1.2.0
+    versionCode: 3
+    commit: v1.2.0
+    subdir: app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version v%v
+UpdateCheckMode: Tags
+CurrentVersion: 1.2.0
+CurrentVersionCode: 3
