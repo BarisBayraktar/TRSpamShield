@@ -2,7 +2,7 @@
 
 [Türkçe](README.md) | **English**
 
-[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.privacy.trspamshield%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2FTRSpamShield%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22TRSpamShield%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on F-Droid](assets/badge_fdroid.svg)](https://f-droid.org/packages/com.privacy.trspamshield/)
+[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.privacy.trspamshield%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2FTRSpamShield%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22TRSpamShield%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on Barış' F-Droid Repo](assets/badge_fdroid.svg)](https://barisbayraktar.codefloe.page/fdroid-repo/)
 
 A privacy-focused, local-first Android call-screening app that blocks Turkish GSM operators (**Türk Telekom, Turkcell, Vodafone**), TV & internet providers (**Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet**), **0850 / 444 / 0800 / 0900** lines, optional **VoIP/dealer call-center blocks**, hidden numbers, and international calls — with optional (**opt-in, off by default**) online fallback lookup and on-device TTL caching for unknown numbers.
 
@@ -31,6 +31,13 @@ A privacy-focused, local-first Android call-screening app that blocks Turkish GS
   2. Under **Orbot Settings → Debug** (or *Connectivity*), set **Tor SOCKS** to **`9050`** *(newer Orbot versions may default to `auto`; pin it to `9050` or enter the port shown on Orbot's `More` tab under "Advanced: Custom SOCKS5h Proxy")*.
   3. Tap **Start** on Orbot's main tab; if your adblocker interferes with Tor bootstrap, add **Orbot** to its app bypass / split-routing list.
 - **GrapheneOS / CalyxOS / LineageOS note:** If your OS supports toggling per-app **Network** permission, you can keep Network permission revoked for OS-enforced offline mode. If you want to use Orbot and see `socket failed: EPERM`, enable *App Info → Permissions → Network* so TRSpamShield can reach local `127.0.0.1:9050`.
+
+## Installation
+- **Barış' F-Droid Repo (F-Droid / Droid-ify / Neo Store):** Open the [setup & QR page](https://barisbayraktar.codefloe.page/fdroid-repo/) or add manually:
+  - Repo URL: `https://barisbayraktar.codefloe.page/fdroid-repo/repo`
+  - Fingerprint (SHA-256): `C2:67:0C:2F:59:25:EA:99:7F:4C:24:81:1F:58:CD:C9:78:DE:7D:1E:4B:9E:23:10:40:08:4F:BC:64:91:FF:19`
+- **Obtainium:** Tap the *Get it on Obtainium* badge above to track Codefloe releases directly.
+- **Direct APK:** Download the signed `.apk` from [Codefloe Releases](https://codefloe.com/BarisBayraktar/TRSpamShield/releases).
 
 ## APK Signature Verification
 Official CodeFloe releases are signed with the following persistent signing certificate (RSA-4096, `CN=TRSpamShield, O=BarisBayraktar, C=TR`):

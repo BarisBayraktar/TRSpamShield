@@ -2,7 +2,7 @@
 
 **Türkçe** | [English](README.en.md)
 
-[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.privacy.trspamshield%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2FTRSpamShield%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22TRSpamShield%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on F-Droid](assets/badge_fdroid.svg)](https://f-droid.org/packages/com.privacy.trspamshield/)
+[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.privacy.trspamshield%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2FTRSpamShield%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22TRSpamShield%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on Barış' F-Droid Repo](assets/badge_fdroid.svg)](https://barisbayraktar.codefloe.page/fdroid-repo/)
 
 Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve internet sağlayıcıları (**Digiturk, D-Smart, Superonline, Millenicom, Türksat Kablonet, TurkNet**), **0850 / 444 / 0800 / 0900** hatları, isteğe bağlı **VoIP/bayi çağrı merkezi engellemeleri**, gizli numaralar ve yurt dışı aramalarını yerel öncelikli olarak engelleyen; isteğe bağlı çevrimiçi yedek sorgu ve yerel önbellek destekli, gizlilik odaklı bir Android uygulaması.
 
@@ -31,6 +31,13 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
   2. **Orbot Settings → Debug** (veya *Connectivity*) altında **Tor SOCKS** portunu **`9050`** yapın *(varsayılan `auto` gelirse `9050` olarak sabitleyin veya Orbot'un `More` sekmesinde gösterdiği portu "Gelişmiş: Özel SOCKS5h Proxy" alanına girin)*.
   3. Ana sekmeden **Start / Bağlan** deyin; reklam engelleyiciniz Tor bağlantısını engellerse **Orbot**'u hariç tutulan (*Bypass / Split-Routing*) uygulamalara ekleyin.
 - **GrapheneOS / CalyxOS / LineageOS notu:** Bu sistemlerde **Ağ (Network)** izni uygulama bazında kapatılabilir. Çevrimiçi sorguyu kullanmayacaksanız Ağ iznini kapalı tutabilirsiniz; Orbot ile kullanırken `EPERM` hatası görürseniz *Uygulama Bilgileri → İzinler → Ağ* iznini açın.
+
+## Kurulum
+- **Barış' F-Droid Repo (F-Droid / Droid-ify / Neo Store):** [Kurulum sayfası & QR kod](https://barisbayraktar.codefloe.page/fdroid-repo/) veya doğrudan depo adresi:
+  - Depo URL: `https://barisbayraktar.codefloe.page/fdroid-repo/repo`
+  - Parmak İzi (SHA-256): `C2:67:0C:2F:59:25:EA:99:7F:4C:24:81:1F:58:CD:C9:78:DE:7D:1E:4B:9E:23:10:40:08:4F:BC:64:91:FF:19`
+- **Obtainium:** Yukarıdaki *Get it on Obtainium* rozetine dokunarak doğrudan Codefloe sürümlerini takip edebilirsiniz.
+- **Doğrudan APK:** [Codefloe Sürümler](https://codefloe.com/BarisBayraktar/TRSpamShield/releases) sayfasından imzalı `.apk` dosyasını indirebilirsiniz.
 
 ## APK İmza Doğrulama
 Resmi CodeFloe sürümleri aşağıdaki sabit sertifika (RSA-4096, `CN=TRSpamShield, O=BarisBayraktar, C=TR`) ile imzalanır:
