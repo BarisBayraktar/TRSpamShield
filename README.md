@@ -62,5 +62,12 @@ gradle assembleDebug
 gradle assembleRelease # R8 kod ve kaynak küçültmeli sürüm
 ```
 
+## Yapay Zekâ (AI) Bildirimi
+Bu proje, kişisel olarak karşılaştığım ve çözüp başkalarıyla paylaşmak istediğim gerçek sorunlardan doğdu. Daha önce Android uygulama geliştirme deneyimi olmayan bir astrofizik öğrencisiyim; bu nedenle TRSpamShield, benim yönlendirmem, testlerim, incelemem ve yinelemelerim altında önemli ölçüde yapay zekâ desteğiyle geliştirildi.
+
+Şeffaflık amacıyla yapay zekâ destekli yazılım projelerimi Codeberg yerine CodeFloe üzerinde (ve uygun olduğunda bir GitHub yansısıyla birlikte) barındırıyorum. Codeberg hesabımı ise yapay zekâ desteği olmadan veya yalnızca hafif yapay zekâ desteğiyle geliştirilen araştırma ve yazılımlar için ayırıyorum.
+
+TRSpamShield özgür yazılım olarak kalmaya devam eder: kaynak kodu açıktır, yapay zekâ desteğinin kullanımı açıkça belirtilir ve topluluk incelemesi ile katkıları memnuniyetle karşılanır.
+
 ## Lisans
 Bu proje [GNU AGPLv3](LICENSE) lisansı altında lisanslanmıştır.
