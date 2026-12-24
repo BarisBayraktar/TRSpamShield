@@ -85,8 +85,10 @@ class TrSpamEngineTest {
 
         // VoIP blokları varsayılan olarak kapalıdır, açıldığında engeller
         assertFalse(TrSpamEngine.evaluate("0212 912 34 56", isContact = false, settings).shouldBlock)
+        assertFalse(TrSpamEngine.evaluate("+902168220139", isContact = false, settings).shouldBlock)
         val voipEnabled = FilterSettings(blockVoipCallCenters = true)
         assertTrue(TrSpamEngine.evaluate("0212 912 34 56", isContact = false, voipEnabled).shouldBlock)
+        assertTrue(TrSpamEngine.evaluate("+902168220139", isContact = false, voipEnabled).shouldBlock)
 
         val clean = TrSpamEngine.evaluate("0533 123 45 67", isContact = false, settings)
         assertFalse(clean.shouldBlock)

@@ -129,6 +129,7 @@ object TrSpamEngine {
         Regex("^2129\\d{6}$"),       // 0212 9xx xx xx (İstanbul Avrupa VoIP / Bayi)
         Regex("^21270\\d{5}$"),      // 0212 70x xx xx
         Regex("^2162\\d{6}$"),       // 0216 2xx xx xx (İstanbul Anadolu VoIP / Bayi)
+        Regex("^2168\\d{6}$"),       // 0216 8xx xx xx (İstanbul Anadolu STH / VoIP)
         Regex("^2169\\d{6}$"),       // 0216 9xx xx xx
         Regex("^3125\\d{6}$"),       // 0312 5xx xx xx (Ankara VoIP / Çağrı Merkezi)
         Regex("^3129\\d{6}$")        // 0312 9xx xx xx

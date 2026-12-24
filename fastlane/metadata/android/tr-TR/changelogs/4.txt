@@ -1,0 +1,2 @@
+- İsteğe bağlı VoIP / Bayi Blokları filtresine İstanbul Anadolu STH / VoIP aralığı (0216 8xx xx xx) eklendi
+- VoIP / Bayi Blokları arayüz etiketi, birim testleri ve dokümantasyon güncellendi

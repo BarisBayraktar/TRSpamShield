@@ -1,0 +1,2 @@
+- Added Istanbul Anatolian STH / VoIP range (0216 8xx xx xx) to the optional VoIP / Dealer Blocks filter
+- Updated the VoIP / Dealer Blocks UI label, unit tests, and documentation

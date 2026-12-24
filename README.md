@@ -9,7 +9,7 @@ Türkiye'deki GSM operatörleri (**Türk Telekom, Turkcell, Vodafone**), TV ve i
 ## Özellikler
 - **Operatör & TV/ISP Filtreleri:** Bilinen pazarlama ve dış arama hatlarını engeller.
 - **Önek Kuralları:** `0850`, `444`, `0800 / 0900` hatları ve gizli numaralar için ayrı anahtarlar.
-- **İsteğe Bağlı VoIP / Bayi Blokları:** `0212 9xx/70x`, `0216 2xx/9xx`, `0312 5xx/9xx` engellemeleri geniş kapsamlı olduğu için (hastane, belediye, işletme hatları da bu aralıklarda bulunabilir) varsayılan olarak kapalı gelir; istenirse açılabilir.
+- **İsteğe Bağlı VoIP / Bayi Blokları:** `0212 9xx/70x`, `0216 2xx/8xx/9xx`, `0312 5xx/9xx` engellemeleri geniş kapsamlı olduğu için (hastane, belediye, işletme hatları da bu aralıklarda bulunabilir) varsayılan olarak kapalı gelir; istenirse açılabilir.
 - **Beyaz Liste & Rehber Koruması:** Bankanız, kargonuz veya rehberinizdeki kişiler için öncelikli izin verir. Engellenen aramalar listesinden tek tıkla beyaz listeye eklenebilir.
 - **Sadece Rehber Modu (Nükleer Mod):** Rehber izni verildiğinde, rehber ve beyaz listede olmayan tüm aramaları engeller. Rehber izni yoksa, güvenlik amacıyla geçici olarak devre dışı kalır.
 - **İsteğe Bağlı Çevrimiçi Yedek Sorgu:** Yerel kurallarda ve yerel TTL önbelleğinde (istenmeyen 7 gün / temiz 24 saat) eşleşmeyen bilinmeyen TR numaraları için etkin kaynakları sabit sırayla (**1. NoSorgulama → 2. KiminTelefonu → 3. Şikayetvar**, toplam `<= 3,8 sn`, çağrı tarafında *fail-open*) yalnızca SOCKS5h üzerinden sırayla sorgular; istenmeyen tespiti yapıldığında sonraki sağlayıcılara numara gönderilmeden durur. Kayıtlı kişilerin dış servislere gönderilmemesi için **Rehber İzni (`READ_CONTACTS`)** ve açık gizlilik onayı gereklidir; izin yoksa otomatik olarak askıya alınır.

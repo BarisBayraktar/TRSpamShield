@@ -849,7 +849,7 @@ fun SpamShieldScreen(activity: FragmentActivity) {
                     updateSettings(settings.copy(block0800And0900 = it))
                 }
                 ToggleRow(
-                    "VoIP / Bayi Blokları (0212 9xx/70x, 0216 2xx/9xx, 0312 5xx/9xx — geniş kapsamlı)",
+                    "VoIP / Bayi Blokları (0212 9xx/70x, 0216 2xx/8xx/9xx, 0312 5xx/9xx — geniş kapsamlı)",
                     settings.blockVoipCallCenters
                 ) {
                     updateSettings(settings.copy(blockVoipCallCenters = it))

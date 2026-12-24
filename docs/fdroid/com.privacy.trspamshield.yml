@@ -25,10 +25,16 @@ Builds:
     subdir: app
     gradle:
       - yes
+  - versionName: 1.2.1
+    versionCode: 4
+    commit: v1.2.1
+    subdir: app
+    gradle:
+      - yes
 
 AllowedAPKSigningKeys: 271db20c2abd398c06c5cfe70bb0245f8e4150da7eb5b4eaa9e0c2e9d89c8619
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 1.2.0
-CurrentVersionCode: 3
+CurrentVersion: 1.2.1
+CurrentVersionCode: 4
